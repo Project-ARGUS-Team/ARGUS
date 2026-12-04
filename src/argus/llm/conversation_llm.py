@@ -234,13 +234,25 @@ class OllamaConversationProvider:
                 "summary": summary,
             }
 
-            if not duplicate or attempt == self.max_attempts - 1:
+            if duplicate and attempt == self.max_attempts - 1:
+                self.last_debug["validation"] = "duplicate_rejected"
                 print(
                     f"[ARGUS CONVERSATION] model={self.model!r} "
                     f"total={total_seconds:.2f}s request={request_seconds:.2f}s "
                     f"load={self.last_debug['load_seconds']}s "
                     f"tokens={generation_tokens} tok/s={tokens_per_second} "
-                    f"duplicate={duplicate} attempt={attempt + 1}",
+                    f"duplicate=True attempt={attempt + 1}; using scheduler fallback",
+                    flush=True,
+                )
+                raise ValueError("Conversation provider returned a duplicate exchange")
+
+            if not duplicate:
+                print(
+                    f"[ARGUS CONVERSATION] model={self.model!r} "
+                    f"total={total_seconds:.2f}s request={request_seconds:.2f}s "
+                    f"load={self.last_debug['load_seconds']}s "
+                    f"tokens={generation_tokens} tok/s={tokens_per_second} "
+                    f"duplicate=False attempt={attempt + 1}",
                     flush=True,
                 )
                 return ConversationCandidate(
