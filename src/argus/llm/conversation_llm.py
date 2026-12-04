@@ -128,7 +128,7 @@ class OllamaConversationProvider:
                 "options": {
                     "temperature": 0.5,
                     "num_ctx": 2048,
-                    "num_predict": 96,
+                    "num_predict": 64,
                 },
                 # Retain the active model briefly between nearby interactions.
                 "keep_alive": "5m",
