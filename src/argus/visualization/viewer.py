@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import math
+import threading
 import tkinter as tk
+from urllib import request
 
 from argus.llm.demo import ScenarioLLMProvider
 from argus.scheduling.baseline import BaselineScheduler
@@ -165,6 +168,37 @@ class SimulationViewer:
 
         tk.Label(
             inspector_content,
+            text="CONVERSATION MODEL",
+            font=("TkDefaultFont", 10, "bold"),
+        ).pack(anchor=tk.W)
+
+        model_controls = tk.Frame(inspector_content)
+        model_controls.pack(fill=tk.X, pady=(6, 2))
+        self.model_var = tk.StringVar(value=self.conversation_provider.model)
+        self.model_menu = tk.OptionMenu(
+            model_controls,
+            self.model_var,
+            self.conversation_provider.model,
+            command=self._set_model,
+        )
+        self.model_menu.config(anchor=tk.W)
+        self.model_menu.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Button(
+            model_controls,
+            text="Refresh",
+            command=self._refresh_ollama_models,
+        ).pack(side=tk.RIGHT, padx=(4, 0))
+        self.model_status = tk.Label(
+            inspector_content,
+            text="Checking locally installed Ollama models...",
+            justify=tk.LEFT,
+            anchor=tk.W,
+            wraplength=310,
+        )
+        self.model_status.pack(fill=tk.X, pady=(0, 12))
+
+        tk.Label(
+            inspector_content,
             text="SPEED",
             font=("TkDefaultFont", 10, "bold"),
         ).pack(anchor=tk.W)
@@ -201,13 +235,19 @@ class SimulationViewer:
         ).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self._draw()
+        self._refresh_ollama_models()
 
     def _install_scenario(self, scenario: BaselineScenario) -> None:
+        selected_model = getattr(
+            getattr(self, "conversation_provider", None),
+            "model",
+            "qwen2.5-coder:7b-instruct",
+        )
         self.scenario = scenario
         self.simulation = scenario.simulation
         route_points = tuple(landmark.position for landmark in scenario.landmarks)
         self.gateway = ScenarioLLMProvider(route_points, roads=scenario.roads)
-        self.conversation_provider = OllamaConversationProvider()
+        self.conversation_provider = OllamaConversationProvider(model=selected_model)
         self.scheduler = BaselineScheduler(
             self.simulation,
             self.gateway,
@@ -216,6 +256,77 @@ class SimulationViewer:
 
     def _screen(self, x: float, y: float) -> tuple[float, float]:
         return x * self.scale, y * self.scale
+
+    def _set_model(self, model: str) -> None:
+        """Apply a locally installed Ollama model to future interactions."""
+        selected = model.strip()
+        if not selected:
+            return
+        self.conversation_provider.model = selected
+        self.model_var.set(selected)
+        self.model_status.config(text=f"Selected {selected}. Applies to the next interaction.")
+
+    def _refresh_ollama_models(self) -> None:
+        """Discover installed Ollama models without blocking the Tk event loop."""
+        self.model_status.config(text="Checking locally installed Ollama models...")
+
+        def fetch_models() -> None:
+            models: list[str] = []
+            error = None
+            try:
+                req = request.Request("http://localhost:11434/api/tags")
+                with request.urlopen(req, timeout=3.0) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                models = sorted({
+                    str(item.get("name") or item.get("model"))
+                    for item in payload.get("models", [])
+                    if item.get("name") or item.get("model")
+                })
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+
+            self.root.after(
+                0,
+                lambda: self._update_model_options(models, error),
+            )
+
+        threading.Thread(target=fetch_models, daemon=True).start()
+
+    def _update_model_options(
+        self,
+        models: list[str],
+        error: str | None,
+    ) -> None:
+        """Refresh the model dropdown while retaining the active selection."""
+        current = self.conversation_provider.model
+        options = list(models)
+        if current not in options:
+            options.insert(0, current)
+
+        menu = self.model_menu["menu"]
+        menu.delete(0, "end")
+        for model in options:
+            menu.add_command(
+                label=model,
+                command=lambda selected=model: self._select_model(selected),
+            )
+
+        if error:
+            self.model_status.config(
+                text=f"Could not query Ollama ({error}). Showing the current model."
+            )
+        elif models:
+            self.model_status.config(
+                text=f"{len(models)} installed model(s) found. Changes apply to the next interaction."
+            )
+        else:
+            self.model_status.config(
+                text="No installed models were reported by Ollama."
+            )
+
+    def _select_model(self, model: str) -> None:
+        self.model_var.set(model)
+        self._set_model(model)
 
     def _set_speed(self, value: str) -> None:
         self.speed = max(0.25, float(value))
