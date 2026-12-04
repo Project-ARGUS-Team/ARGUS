@@ -111,8 +111,8 @@ class OllamaConversationProvider:
                 "Use a topic such as work, study, food, hobbies, commute, family, "
                 "weekend plans, errands, or local community."
                 f"{retry_instruction}\n"
-                'Return JSON only: {"topic":"short topic","summary":"one '
-                "third-person sentence describing only new information"}\n"
+                'Return JSON only: {"topic":"short topic","summary":"one third-person '
+                'sentence describing only new information"}\n'
                 "Keep the summary under 20 words. No dialogue or quotation marks."
             )
             prompt_build_seconds = perf_counter() - prompt_started
