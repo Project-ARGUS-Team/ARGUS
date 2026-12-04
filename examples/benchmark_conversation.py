@@ -58,8 +58,10 @@ def main() -> None:
     scenario = create_interaction_scenario()
     speaker, listener = list(scenario.simulation.agents.values())[:2]
     shared_history = (
-        "Talked with Maya about weekend plans: Maya is considering a picnic.",
-        "Talked with Arun about work: Arun recently changed his commute.",
+        f"Talked with {listener.profile.name} about weekend plans: "
+        f"{listener.profile.name} is considering a picnic.",
+        f"Talked with {speaker.profile.name} about work: "
+        f"{speaker.profile.name} recently changed their commute.",
     )
 
     print(f"ARGUS conversation benchmark | runs/model={args.runs}")
