@@ -39,7 +39,7 @@ def percentile_95(values: list[float]) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", nargs="+", help="Installed Ollama model names to compare")
-    parser.add_argument("--runs", type=int, default=3, help="Warm runs per model (default: 3)")
+    parser.add_argument("--runs", type=int, default=3, help="Repeated runs per model (default: 3)")
     parser.add_argument("--timeout", type=float, default=90.0, help="Per-request timeout in seconds")
     parser.add_argument("--base-url", default="http://localhost:11434")
     args = parser.parse_args()
