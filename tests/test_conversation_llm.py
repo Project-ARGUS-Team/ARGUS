@@ -3,6 +3,8 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
 from argus.llm.conversation_llm import OllamaConversationProvider
 from argus.simulation.scenario import create_interaction_scenario
 
@@ -48,16 +50,17 @@ def test_generate_uses_one_request_and_records_ollama_metrics() -> None:
         "argus.llm.conversation_llm.request.urlopen",
         return_value=response,
     ) as urlopen:
-        candidate = provider.generate(
-            speaker,
-            listener,
-            recent_topics=(summary,),
-        )
+        with pytest.raises(ValueError, match="duplicate exchange"):
+            provider.generate(
+                speaker,
+                listener,
+                recent_topics=(summary,),
+            )
 
-    assert candidate.summary == summary
     assert urlopen.call_count == 1
     assert provider.call_count == 1
     assert provider.last_debug["duplicate"] is True
+    assert provider.last_debug["validation"] == "duplicate_rejected"
     assert provider.last_debug["tokens_per_second"] == 12.0
     assert provider.last_debug["load_seconds"] == 0.25
     assert "prompt" not in provider.last_debug
