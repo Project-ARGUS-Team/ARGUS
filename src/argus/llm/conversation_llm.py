@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from time import perf_counter
 from typing import Protocol
 from urllib import request
 
@@ -32,19 +33,49 @@ class ConversationCognitionProvider(Protocol):
 
 
 class OllamaConversationProvider:
-    """Use local Ollama to generate an interpretable interaction summary."""
+    """Use local Ollama to generate a compact, interpretable interaction."""
 
     def __init__(
         self,
         model: str = "qwen2.5-coder:7b-instruct",
         base_url: str = "http://localhost:11434",
         timeout: float = 90.0,
+        max_attempts: int = 1,
     ) -> None:
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1")
         self.model = model
         self.base_url = base_url.rstrip("/")
+        # Keep the proven 90-second timeout unchanged.
         self.timeout = timeout
+        # One generation is the fast path. A caller can opt into retries for
+        # quality experiments without making every simulation interaction pay
+        # for a possible second inference by default.
+        self.max_attempts = max_attempts
         self.call_count = 0
         self.last_debug: dict[str, object] = {}
+
+    @staticmethod
+    def _compact_history(recent_topics: tuple[str, ...]) -> tuple[str, ...]:
+        """Bound conversation history before it enters the model context."""
+        compacted = []
+        remaining_chars = 480
+        for item in reversed(recent_topics):
+            text = " ".join(str(item).split())
+            if not text or remaining_chars <= 0:
+                continue
+            text = text[: min(140, remaining_chars)]
+            compacted.append(text)
+            remaining_chars -= len(text)
+            if len(compacted) >= 4:
+                break
+        return tuple(reversed(compacted))
+
+    @staticmethod
+    def _seconds_from_ns(value: object) -> float | None:
+        if not isinstance(value, (int, float)):
+            return None
+        return round(float(value) / 1_000_000_000, 4)
 
     def generate(
         self,
@@ -52,71 +83,57 @@ class OllamaConversationProvider:
         listener: AgentState,
         recent_topics: tuple[str, ...] = (),
     ) -> ConversationCandidate:
+        total_started = perf_counter()
         speaker_name = speaker.profile.name if speaker.profile else speaker.agent_id
         listener_name = listener.profile.name if listener.profile else listener.agent_id
         speaker_job = speaker.profile.occupation if speaker.profile else "resident"
         listener_job = listener.profile.occupation if listener.profile else "resident"
-        conversation_history = "\n".join(
-            f"- {memory}" for memory in recent_topics
-        ) if recent_topics else "none"
+        compact_history = self._compact_history(recent_topics)
+        conversation_history = (
+            "\n".join(f"- {memory}" for memory in compact_history)
+            if compact_history else "None"
+        )
 
-        for attempt in range(2):
+        for attempt in range(self.max_attempts):
             self.call_count += 1
+            prompt_started = perf_counter()
             retry_instruction = (
-                "\nIMPORTANT: Your previous attempt repeated an earlier conversation. "
-                "Generate a genuinely new development and do not reuse its wording."
-                if attempt == 1 else ""
+                " Make the exchange a genuinely new development, not a paraphrase."
+                if attempt else ""
             )
-            prompt = f"""You are generating one brief, believable conversation for a simulated town.
-
-Speaker: {speaker_name}, {speaker_job}
-Listener: {listener_name}, {listener_job}
-
-Previous conversation memories:
-{conversation_history}
-
-These memories are persistent facts, not text to summarize or repeat.
-The new conversation must add something new. If a previous memory contains a plan,
-preference, question, or detail, treat it as remembered background and advance it
-with a new development, follow-up, or related detail.{retry_instruction}
-
-Return JSON only:
-{{
-  "topic": "short topic",
-  "summary": "one short third-person sentence describing only the NEW information exchanged"
-}}
-
-Rules:
-- Use only ordinary everyday topics: work, study, food, commute, weekend plans,
-  hobbies, local news, family plans, errands, or the local community.
-- A follow-up is allowed, but the summary must describe what changed or was newly
-  learned in this conversation, not restate the previous memory.
-- Do not copy phrases or sentences from previous conversation memories.
-- Avoid repeating the same topic unless the new conversation clearly advances it.
-- The summary should contain one concrete new piece of information, plan, preference,
-  question, decision, or follow-up.
-- Keep the summary as one short third-person sentence, under 25 words.
-- Do not include dialogue or quotation marks.
-- The conversation is simulated, so plausible everyday details are allowed, but they
-  must remain consistent with the agents' known profiles and previous memories.
-"""
+            prompt = (
+                "Create one brief, believable interaction in a simulated town.\n"
+                f"Speaker: {speaker_name} ({speaker_job})\n"
+                f"Listener: {listener_name} ({listener_job})\n"
+                "Recent shared memories (facts to remember, not repeat):\n"
+                f"{conversation_history}\n"
+                "Generate a new everyday exchange consistent with both agents. "
+                "Prefer advancing a remembered plan or preference when relevant. "
+                "Use a topic such as work, study, food, hobbies, commute, family, "
+                "weekend plans, errands, or local community."
+                f"{retry_instruction}\n"
+                'Return JSON only: {"topic":"short topic","summary":"one third-person '
+                'sentence describing only new information"}\n'
+                "Keep the summary under 20 words. No dialogue or quotation marks."
+            )
+            prompt_build_seconds = perf_counter() - prompt_started
 
             payload = {
                 "model": self.model,
                 "prompt": prompt,
                 "stream": False,
                 "format": "json",
-                "options": {"temperature": 0.5},
+                # Bound both KV-cache allocation and generated output. The
+                # interaction schema is intentionally very small.
+                "options": {
+                    "temperature": 0.5,
+                    "num_ctx": 2048,
+                    "num_predict": 64,
+                },
+                # Retain the active model briefly between nearby interactions.
+                "keep_alive": "5m",
             }
-            self.last_debug = {
-                "model": self.model,
-                "speaker": speaker_name,
-                "listener": listener_name,
-                "attempt": attempt + 1,
-                "recent_topics": recent_topics,
-                "prompt": prompt,
-            }
-            body = json.dumps(payload).encode("utf-8")
+            body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             req = request.Request(
                 f"{self.base_url}/api/generate",
                 data=body,
@@ -124,26 +141,48 @@ Rules:
                 method="POST",
             )
 
-            print(f"[ARGUS CONVERSATION] speaker={speaker_name!r} listener={listener_name!r} model={self.model!r} attempt={attempt + 1} recent_topics={recent_topics!r} requesting Ollama...", flush=True)
+            request_started = perf_counter()
             try:
                 with request.urlopen(req, timeout=self.timeout) as response:
                     raw = json.loads(response.read().decode("utf-8"))
             except Exception as exc:
-                self.last_debug["error"] = f"{type(exc).__name__}: {exc}"
-                print(f"[ARGUS CONVERSATION ERROR] {type(exc).__name__}: {exc}", flush=True)
+                elapsed = perf_counter() - total_started
+                self.last_debug = {
+                    "model": self.model,
+                    "speaker": speaker_name,
+                    "listener": listener_name,
+                    "attempt": attempt + 1,
+                    "prompt_chars": len(prompt),
+                    "prompt_build_seconds": round(prompt_build_seconds, 4),
+                    "request_seconds": round(perf_counter() - request_started, 4),
+                    "total_seconds": round(elapsed, 4),
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+                print(
+                    f"[ARGUS CONVERSATION ERROR] model={self.model!r} "
+                    f"after={elapsed:.2f}s {type(exc).__name__}: {exc}",
+                    flush=True,
+                )
                 raise
 
-            self.last_debug["raw_response"] = raw.get("response", "")
-            print(f"[ARGUS CONVERSATION] Ollama response={raw.get('response', '')!r}", flush=True)
-            parsed = json.loads(raw.get("response", "{}"))
+            request_seconds = perf_counter() - request_started
+            response_text = raw.get("response", "")
+            parse_started = perf_counter()
+            parsed = json.loads(response_text or "{}")
             topic = str(parsed.get("topic", "everyday plans")).strip()
             summary = str(parsed.get("summary", "")).strip()
-
-            self.last_debug["topic"] = topic
-            self.last_debug["summary"] = summary
+            parse_seconds = perf_counter() - parse_started
 
             if not summary:
-                self.last_debug["validation"] = "empty_summary"
+                self.last_debug = {
+                    "model": self.model,
+                    "speaker": speaker_name,
+                    "listener": listener_name,
+                    "attempt": attempt + 1,
+                    "validation": "empty_summary",
+                    "request_seconds": round(request_seconds, 4),
+                    "total_seconds": round(perf_counter() - total_started, 4),
+                }
                 raise ValueError("Conversation provider returned no summary")
 
             normalized = " ".join(summary.lower().split())
@@ -156,16 +195,69 @@ Rules:
                 ).ratio() >= 0.82
                 or normalized in " ".join(previous.lower().split())
                 or " ".join(previous.lower().split()) in normalized
-                for previous in recent_topics
+                for previous in compact_history
             )
-            self.last_debug["duplicate"] = duplicate
-            if not duplicate or attempt == 1:
-                self.last_debug["validation"] = "accepted"
-                print(f"[ARGUS CONVERSATION] accepted topic={topic!r} summary={summary!r} duplicate={duplicate}", flush=True)
+
+            # Ollama reports durations in nanoseconds and token counts. Keep
+            # these separately from application-side wall-clock measurements.
+            generation_tokens = raw.get("eval_count")
+            generation_duration = self._seconds_from_ns(raw.get("eval_duration"))
+            tokens_per_second = (
+                round(generation_tokens / generation_duration, 2)
+                if isinstance(generation_tokens, (int, float))
+                and generation_duration and generation_duration > 0
+                else None
+            )
+            total_seconds = perf_counter() - total_started
+            self.last_debug = {
+                "model": self.model,
+                "speaker": speaker_name,
+                "listener": listener_name,
+                "attempt": attempt + 1,
+                "max_attempts": self.max_attempts,
+                "history_items": len(compact_history),
+                "history_chars": len(conversation_history),
+                "prompt_chars": len(prompt),
+                "prompt_build_seconds": round(prompt_build_seconds, 4),
+                "request_seconds": round(request_seconds, 4),
+                "parse_seconds": round(parse_seconds, 4),
+                "total_seconds": round(total_seconds, 4),
+                "load_seconds": self._seconds_from_ns(raw.get("load_duration")),
+                "prompt_tokens": raw.get("prompt_eval_count"),
+                "generation_tokens": generation_tokens,
+                "generation_seconds": generation_duration,
+                "tokens_per_second": tokens_per_second,
+                "response_chars": len(response_text),
+                "duplicate": duplicate,
+                "validation": "accepted",
+                "topic": topic,
+                "summary": summary,
+            }
+
+            if duplicate and attempt == self.max_attempts - 1:
+                self.last_debug["validation"] = "duplicate_rejected"
+                print(
+                    f"[ARGUS CONVERSATION] model={self.model!r} "
+                    f"total={total_seconds:.2f}s request={request_seconds:.2f}s "
+                    f"load={self.last_debug['load_seconds']}s "
+                    f"tokens={generation_tokens} tok/s={tokens_per_second} "
+                    f"duplicate=True attempt={attempt + 1}; using scheduler fallback",
+                    flush=True,
+                )
+                raise ValueError("Conversation provider returned a duplicate exchange")
+
+            if not duplicate:
+                print(
+                    f"[ARGUS CONVERSATION] model={self.model!r} "
+                    f"total={total_seconds:.2f}s request={request_seconds:.2f}s "
+                    f"load={self.last_debug['load_seconds']}s "
+                    f"tokens={generation_tokens} tok/s={tokens_per_second} "
+                    f"duplicate=False attempt={attempt + 1}",
+                    flush=True,
+                )
                 return ConversationCandidate(
                     topic=topic[:80],
                     summary=summary[:200],
                 )
 
-        self.last_debug["validation"] = "duplicate_after_retry"
         raise ValueError("Conversation provider could not generate a new exchange")
