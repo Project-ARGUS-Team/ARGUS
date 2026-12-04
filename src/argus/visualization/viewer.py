@@ -641,7 +641,7 @@ class SimulationViewer:
                 debug_line += f"\nError: {debug['error']}"
 
             provider_debug = debug.get("provider_debug", {})
-            if isinstance(provider_debug, dict) and provider_debug.get("total_seconds") is not None:
+            if (isinstance(provider_debug, dict) and provider_debug.get("total_seconds") is not None and provider_debug.get("model") == self.conversation_provider.model):
                 elapsed = provider_debug["total_seconds"]
                 rate = provider_debug.get("tokens_per_second")
                 model = provider_debug.get("model", self.conversation_provider.model)
