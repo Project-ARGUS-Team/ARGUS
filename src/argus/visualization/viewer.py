@@ -646,8 +646,15 @@ class SimulationViewer:
                 rate = provider_debug.get("tokens_per_second")
                 model = provider_debug.get("model", self.conversation_provider.model)
                 metric_text = f"Last: {model} · {elapsed:.2f}s"
+                prompt_tokens = provider_debug.get("prompt_tokens")
+                output_tokens = provider_debug.get("generation_tokens")
+                if prompt_tokens is not None or output_tokens is not None:
+                    metric_text += f" · {prompt_tokens or 0} in / {output_tokens or 0} out"
                 if rate is not None:
                     metric_text += f" · {rate} tok/s"
+                load_seconds = provider_debug.get("load_seconds")
+                if load_seconds is not None:
+                    metric_text += f" · load {load_seconds}s"
                 self.model_status.config(text=metric_text)
 
         self.status.config(
