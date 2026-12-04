@@ -235,7 +235,7 @@ class SimulationViewer:
         ).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self._draw()
-        self._refresh_ollama_models()
+        self.root.after(0, self._refresh_ollama_models)
 
     def _install_scenario(self, scenario: BaselineScenario) -> None:
         selected_model = getattr(
