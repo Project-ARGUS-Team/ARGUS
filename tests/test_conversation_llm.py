@@ -68,5 +68,5 @@ def test_generate_uses_one_request_and_records_ollama_metrics() -> None:
     request_object = urlopen.call_args.args[0]
     request_payload = json.loads(request_object.data)
     assert request_payload["options"]["num_ctx"] == 2048
-    assert request_payload["options"]["num_predict"] == 96
+    assert request_payload["options"]["num_predict"] == 64
     assert request_payload["stream"] is False
