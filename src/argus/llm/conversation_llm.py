@@ -95,6 +95,7 @@ class OllamaConversationProvider:
         )
 
         for attempt in range(self.max_attempts):
+            self.call_count += 1
             prompt_started = perf_counter()
             retry_instruction = (
                 " Make the exchange a genuinely new development, not a paraphrase."
