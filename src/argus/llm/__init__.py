@@ -11,12 +11,14 @@ from argus.llm.memory import (
 )
 from argus.llm.memory_fallback import DeterministicMemoryProvider
 from argus.llm.mock import MockLLMProvider
+from argus.llm.providers.openai_compatible import OpenAICompatibleConversationProvider
 
 __all__ = [
     "LLMGateway",
     "ConversationCandidate",
     "ConversationCognitionProvider",
     "OllamaConversationProvider",
+    "OpenAICompatibleConversationProvider",
     "MemoryCandidate",
     "MemoryCognitionProvider",
     "MemoryManager",
