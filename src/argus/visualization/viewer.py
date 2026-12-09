@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 import tkinter as tk
 from urllib import request
@@ -13,6 +14,7 @@ from argus.scheduling.baseline import BaselineScheduler
 from argus.simulation.agent import ActionType
 from argus.simulation.scenario import BaselineScenario
 from argus.llm.conversation_llm import OllamaConversationProvider
+from argus.llm.providers.openai_compatible import OpenAICompatibleConversationProvider
 
 
 class SimulationViewer:
@@ -168,17 +170,29 @@ class SimulationViewer:
 
         tk.Label(
             inspector_content,
-            text="CONVERSATION MODEL",
+            text="CONVERSATION PROVIDER",
             font=("TkDefaultFont", 10, "bold"),
         ).pack(anchor=tk.W)
 
+        self.provider_mode_var = tk.StringVar(value=self._provider_mode)
+        provider_mode_menu = tk.OptionMenu(
+            inspector_content,
+            self.provider_mode_var,
+            "Local Ollama",
+            "Cloud API",
+            command=self._set_provider_mode,
+        )
+        provider_mode_menu.config(anchor=tk.W)
+        provider_mode_menu.pack(fill=tk.X, pady=(6, 4))
+
+        tk.Label(inspector_content, text="Local model").pack(anchor=tk.W)
         model_controls = tk.Frame(inspector_content)
-        model_controls.pack(fill=tk.X, pady=(6, 2))
-        self.model_var = tk.StringVar(value=self.conversation_provider.model)
+        model_controls.pack(fill=tk.X, pady=(2, 6))
+        self.model_var = tk.StringVar(value=self.ollama_provider.model)
         self.model_menu = tk.OptionMenu(
             model_controls,
             self.model_var,
-            self.conversation_provider.model,
+            self.ollama_provider.model,
             command=self._set_model,
         )
         self.model_menu.config(anchor=tk.W)
@@ -188,9 +202,27 @@ class SimulationViewer:
             text="Refresh",
             command=self._refresh_ollama_models,
         ).pack(side=tk.RIGHT, padx=(4, 0))
+
+        tk.Label(inspector_content, text="Cloud API model").pack(anchor=tk.W)
+        api_model_controls = tk.Frame(inspector_content)
+        api_model_controls.pack(fill=tk.X, pady=(2, 4))
+        self.api_model_var = tk.StringVar(
+            value=os.getenv("ARGUS_LLM_API_MODEL", "")
+        )
+        self.api_model_entry = tk.Entry(
+            api_model_controls,
+            textvariable=self.api_model_var,
+        )
+        self.api_model_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Button(
+            api_model_controls,
+            text="Apply",
+            command=self._apply_api_model,
+        ).pack(side=tk.RIGHT, padx=(4, 0))
+
         self.model_status = tk.Label(
             inspector_content,
-            text="Checking locally installed Ollama models...",
+            text="Checking local Ollama models. Cloud credentials are read from environment variables.",
             justify=tk.LEFT,
             anchor=tk.W,
             wraplength=310,
@@ -239,32 +271,78 @@ class SimulationViewer:
 
     def _install_scenario(self, scenario: BaselineScenario) -> None:
         selected_model = getattr(
-            getattr(self, "conversation_provider", None),
+            getattr(self, "ollama_provider", None),
             "model",
             "qwen2.5-coder:7b-instruct",
+        )
+        self._provider_mode = getattr(self, "_provider_mode", "Local Ollama")
+        self._api_model = getattr(
+            self,
+            "_api_model",
+            os.getenv("ARGUS_LLM_API_MODEL", ""),
         )
         self.scenario = scenario
         self.simulation = scenario.simulation
         route_points = tuple(landmark.position for landmark in scenario.landmarks)
         self.gateway = ScenarioLLMProvider(route_points, roads=scenario.roads)
-        self.conversation_provider = OllamaConversationProvider(model=selected_model)
+        self.ollama_provider = OllamaConversationProvider(model=selected_model)
+        self.conversation_provider = self._build_conversation_provider()
         self.scheduler = BaselineScheduler(
             self.simulation,
             self.gateway,
             conversation_provider=self.conversation_provider,
         )
 
+    def _build_conversation_provider(self):
+        if self._provider_mode == "Cloud API":
+            return OpenAICompatibleConversationProvider(model=self._api_model)
+        return self.ollama_provider
+
     def _screen(self, x: float, y: float) -> tuple[float, float]:
         return x * self.scale, y * self.scale
+
+    def _set_provider_mode(self, mode: str) -> None:
+        """Switch future interactions between local and hosted inference."""
+        self._provider_mode = mode
+        self.conversation_provider = self._build_conversation_provider()
+        self.scheduler.conversation_provider = self.conversation_provider
+        if mode == "Cloud API":
+            configured = bool(
+                os.getenv("ARGUS_LLM_API_KEY")
+                and self._api_model
+            )
+            message = (
+                f"Cloud API selected: {self._api_model}. Applies to the next interaction."
+                if configured
+                else "Cloud API selected. Set ARGUS_LLM_API_KEY and configure a model name."
+            )
+        else:
+            message = f"Local Ollama selected: {self.ollama_provider.model}."
+        self.model_status.config(text=message)
 
     def _set_model(self, model: str) -> None:
         """Apply a locally installed Ollama model to future interactions."""
         selected = model.strip()
         if not selected:
             return
-        self.conversation_provider.model = selected
+        self.ollama_provider.model = selected
         self.model_var.set(selected)
-        self.model_status.config(text=f"Selected {selected}. Applies to the next interaction.")
+        if self._provider_mode == "Local Ollama":
+            self.model_status.config(text=f"Selected {selected}. Applies to the next interaction.")
+
+    def _apply_api_model(self) -> None:
+        """Apply the configured hosted model without exposing API credentials."""
+        selected = self.api_model_var.get().strip()
+        if not selected:
+            self.model_status.config(text="Enter a cloud API model name first.")
+            return
+        self._api_model = selected
+        if self._provider_mode == "Cloud API":
+            self.conversation_provider = self._build_conversation_provider()
+            self.scheduler.conversation_provider = self.conversation_provider
+        self.model_status.config(
+            text=f"Cloud API model set to {selected}. Applies to the next interaction."
+        )
 
     def _refresh_ollama_models(self) -> None:
         """Discover installed Ollama models without blocking the Tk event loop."""
