@@ -380,7 +380,7 @@ class SimulationViewer:
         error: str | None,
     ) -> None:
         """Refresh the model dropdown while retaining the active selection."""
-        current = self.conversation_provider.model
+        current = self.ollama_provider.model
         options = list(models)
         if current not in options:
             options.insert(0, current)
