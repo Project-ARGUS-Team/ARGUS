@@ -467,7 +467,7 @@ written to simulation telemetry, or included in provider diagnostics. Do not
 commit API keys or put them in source files.
 
 The current hosted adapter uses chat completions with JSON-object output and a
-64-token response ceiling. It is intended for OpenAI-compatible endpoints;
+128-token completion ceiling. It is intended for OpenAI-compatible endpoints;
 providers requiring a proprietary authentication scheme or request format
 need a dedicated adapter. API usage is billed by the provider, and requests
 send the conversation prompt and selected shared-memory context outside the
