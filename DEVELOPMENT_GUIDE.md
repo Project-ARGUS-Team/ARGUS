@@ -306,15 +306,13 @@ AgentContext is a read-only cognitive view, not authoritative agent state.
 
 StateDelta is the structured result of cognitive processing. Do not turn it into an unrestricted mechanism for arbitrary state mutation.
 
-ARGUS studies when and how often cognition is executed. Do not add free-form reasoning/chain-of-thought fields merely to make the demonstration appear more sophisticated.
-
 LLMGateway is the only external-LLM boundary.
 
 ## 13. Scheduling Rules
 
 Scheduling is part of the research contribution.
 
-Do not put adaptive scheduling logic directly inside:
+Do not put adaptive scheduling logic directly into:
 
 - Simulation.tick();
 - AgentState;
@@ -476,3 +474,22 @@ local machine. Avoid including personal or sensitive data in agent memories.
 Hosted inference requires an internet connection. It removes local model
 inference from the laptop, but end-to-end latency still includes network
 round-trip time and the provider's queueing and generation time.
+
+### Diagnosing a hosted conversation endpoint
+
+If cloud conversations fall back with a parsing or provider error, run the
+standalone diagnostic from the repository root in the same PowerShell session
+used to launch ARGUS:
+
+```powershell
+python examples/diagnose_cloud_api.py
+```
+
+The script reads the same `ARGUS_LLM_API_KEY`, `ARGUS_LLM_API_BASE_URL`,
+and `ARGUS_LLM_API_MODEL` environment variables and sends one small request
+to `/chat/completions` using the same `max_completion_tokens` and
+`response_format` parameters as the hosted conversation provider. It reports
+the HTTP status, response body, completion finish reason, message content,
+and token usage. It never prints request headers or the API key; it also
+redacts the key if the endpoint unexpectedly echoes it in the response.
+Review the output for confidential information before sharing it.
