@@ -76,7 +76,7 @@ def test_cloud_provider_sends_chat_completion_and_parses_result(monkeypatch) -> 
     assert req.get_header("Authorization") == "Bearer test-secret"
     payload = json.loads(req.data)
     assert payload["model"] == "test-model"
-    assert payload["max_tokens"] == 64
+    assert payload["max_completion_tokens"] == 128
     assert payload["response_format"] == {"type": "json_object"}
 
 
