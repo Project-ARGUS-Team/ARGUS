@@ -438,3 +438,41 @@ When choosing between implementations, prefer the one that makes ARGUS:
 - clearer as a research contribution.
 
 The goal is not to build the largest simulation. The goal is to build a controlled, measurable demonstration that adaptive cognitive allocation can reduce computational work while maintaining acceptable agent behavior.
+
+
+## Hosted conversation inference
+
+ARGUS supports local Ollama inference and hosted APIs that implement the
+OpenAI-compatible `/chat/completions` interface. The simulation viewer's
+**Conversation Provider** selector switches between these backends. The local
+Ollama model list is discovered from the running Ollama server; the hosted
+model name can be entered in the viewer.
+
+Configure hosted inference before launching the viewer:
+
+PowerShell:
+
+```powershell
+$env:ARGUS_LLM_API_KEY = "your-provider-api-key"
+$env:ARGUS_LLM_API_MODEL = "provider-model-name"
+# Optional; defaults to https://api.openai.com/v1
+$env:ARGUS_LLM_API_BASE_URL = "https://api.openai.com/v1"
+python examples/run_viewer.py
+```
+
+For another OpenAI-compatible service, set `ARGUS_LLM_API_BASE_URL` to its
+API base URL and `ARGUS_LLM_API_MODEL` to a model available to that account.
+The API key is read from the environment and is never displayed in the viewer,
+written to simulation telemetry, or included in provider diagnostics. Do not
+commit API keys or put them in source files.
+
+The current hosted adapter uses chat completions with JSON-object output and a
+64-token response ceiling. It is intended for OpenAI-compatible endpoints;
+providers requiring a proprietary authentication scheme or request format
+need a dedicated adapter. API usage is billed by the provider, and requests
+send the conversation prompt and selected shared-memory context outside the
+local machine. Avoid including personal or sensitive data in agent memories.
+
+Hosted inference requires an internet connection. It removes local model
+inference from the laptop, but end-to-end latency still includes network
+round-trip time and the provider's queueing and generation time.
