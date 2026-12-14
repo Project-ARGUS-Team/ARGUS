@@ -8,7 +8,8 @@ from argus.llm.routine_cognition import (
     _to_delta,
 )
 from argus.scheduling.adaptive import AdaptiveScheduler
-from argus.simulation.agent import ActionType, Vector2
+from argus.simulation.agent import Action, ActionType, Vector2
+from argus.simulation.context import StateDelta
 from argus.simulation.scenario import create_interaction_scenario
 
 
@@ -31,11 +32,8 @@ class CountingGateway:
         self.call_count = 0
 
     def request_cognitive_update(self, context):
-        from argus.simulation.agent import Action, ActionType
         self.call_count += 1
-        return __import__(
-            "argus.simulation.context", fromlist=["StateDelta"]
-        ).StateDelta(action=Action(action_type=ActionType.WAIT))
+        return StateDelta(action=Action(action_type=ActionType.WAIT))
 
 
 def test_routine_provider_parses_structured_move():
