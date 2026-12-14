@@ -835,6 +835,7 @@ class SimulationViewer:
                                 f"activity={agent.current_activity.value if agent else 'n/a'} "
                                 f"goal={agent.goal.description if agent else 'n/a'} "
                                 f"reasons={','.join(decision.get('reasons', []))} "
+                                f"primary_error={decision.get('primary_error', '')} "
                                 f"error={decision.get('error', '')}",
                                 flush=True,
                             )
