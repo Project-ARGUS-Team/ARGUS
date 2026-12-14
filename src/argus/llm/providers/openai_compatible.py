@@ -91,7 +91,7 @@ class OpenAICompatibleConversationProvider:
                 },
                 {"role": "user", "content": prompt},
             ],
-            "max_completion_tokens": 128,
+            "max_completion_tokens": 512,
             "response_format": {"type": "json_object"},
         }
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
