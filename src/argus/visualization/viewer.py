@@ -10,11 +10,15 @@ import tkinter as tk
 from urllib import request
 
 from argus.llm.demo import ScenarioLLMProvider
-from argus.scheduling.baseline import BaselineScheduler
+from argus.scheduling.adaptive import AdaptiveScheduler
 from argus.simulation.agent import ActionType
 from argus.simulation.scenario import BaselineScenario
 from argus.llm.conversation_llm import OllamaConversationProvider
 from argus.llm.providers.openai_compatible import OpenAICompatibleConversationProvider
+from argus.llm.routine_cognition import (
+    OllamaRoutineCognitionProvider,
+    OpenAICompatibleRoutineCognitionProvider,
+)
 
 
 class SimulationViewer:
@@ -33,7 +37,7 @@ class SimulationViewer:
         self._install_scenario(scenario)
 
         self.root = tk.Tk()
-        self.root.title("ARGUS — Baseline Simulation")
+        self.root.title("ARGUS — Adaptive Daily Cognition")
         self.root.minsize(900, 600)
 
         main = tk.PanedWindow(
@@ -284,12 +288,16 @@ class SimulationViewer:
         self.scenario = scenario
         self.simulation = scenario.simulation
         route_points = tuple(landmark.position for landmark in scenario.landmarks)
-        self.gateway = ScenarioLLMProvider(route_points, roads=scenario.roads)
+        # The deterministic scenario provider remains the safe fallback;
+        # actual routine decisions now use the selected inference backend.
+        self.fallback_gateway = ScenarioLLMProvider(route_points, roads=scenario.roads)
+        self.gateway = self._build_routine_provider()
         self.ollama_provider = OllamaConversationProvider(model=selected_model)
         self.conversation_provider = self._build_conversation_provider()
-        self.scheduler = BaselineScheduler(
+        self.scheduler = AdaptiveScheduler(
             self.simulation,
             self.gateway,
+            fallback_gateway=self.fallback_gateway,
             conversation_provider=self.conversation_provider,
         )
 
@@ -298,6 +306,17 @@ class SimulationViewer:
             return OpenAICompatibleConversationProvider(model=self._api_model)
         return self.ollama_provider
 
+    def _build_routine_provider(self):
+        if self._provider_mode == "Cloud API":
+            return OpenAICompatibleRoutineCognitionProvider(model=self._api_model)
+        return OllamaRoutineCognitionProvider(
+            model=getattr(
+                getattr(self, "ollama_provider", None),
+                "model",
+                "qwen2.5-coder:7b-instruct",
+            )
+        )
+
     def _screen(self, x: float, y: float) -> tuple[float, float]:
         return x * self.scale, y * self.scale
 
@@ -305,6 +324,8 @@ class SimulationViewer:
         """Switch future interactions between local and hosted inference."""
         self._provider_mode = mode
         self.conversation_provider = self._build_conversation_provider()
+        self.gateway = self._build_routine_provider()
+        self.scheduler.gateway = self.gateway
         self.scheduler.conversation_provider = self.conversation_provider
         if mode == "Cloud API":
             configured = bool(
@@ -328,7 +349,9 @@ class SimulationViewer:
         self.ollama_provider.model = selected
         self.model_var.set(selected)
         if self._provider_mode == "Local Ollama":
-            self.model_status.config(text=f"Selected {selected}. Applies to the next interaction.")
+            self.gateway = self._build_routine_provider()
+            self.scheduler.gateway = self.gateway
+            self.model_status.config(text=f"Selected {selected}. Applies to the next cognitive update.")
 
     def _apply_api_model(self) -> None:
         """Apply the configured hosted model without exposing API credentials."""
@@ -339,6 +362,8 @@ class SimulationViewer:
         self._api_model = selected
         if self._provider_mode == "Cloud API":
             self.conversation_provider = self._build_conversation_provider()
+            self.gateway = self._build_routine_provider()
+            self.scheduler.gateway = self.gateway
             self.scheduler.conversation_provider = self.conversation_provider
         self.model_status.config(
             text=f"Cloud API model set to {selected}. Applies to the next interaction."
@@ -741,7 +766,9 @@ class SimulationViewer:
                 f"Time of day {self._time_of_day()}\n"
                 f"Simulation {self.simulation.simulation_time:.0f}s\n"
                 f"Agents {len(self.simulation.agents)}\n"
-                f"Cognitive updates {self.scheduler.total_cognitive_updates}"
+                f"Cognitive updates {self.scheduler.total_cognitive_updates}\n"
+                f"Deferred decisions {self.scheduler.total_deferred}\n"
+                f"Fallback updates {self.scheduler.total_fallbacks}"
                 f"{debug_line}"
             )
         )
