@@ -15,6 +15,7 @@ from argus.simulation.simulation import Simulation
 class AgentScheduleState:
     last_update_tick: int = -1
     last_activity: ActivityType | None = None
+    last_routine_key: tuple[str, int, int] | None = None
     last_goal_id: str | None = None
     last_event_ids: frozenset[str] = field(default_factory=frozenset)
     last_position: tuple[float, float] | None = None
@@ -65,6 +66,13 @@ class AdaptiveScheduler:
             reasons.append("initial")
         if state.last_activity is not None and agent.current_activity != state.last_activity:
             reasons.append("activity_transition")
+        routine = context.current_routine
+        routine_key = (
+            (routine.activity.value, routine.start_tick, routine.end_tick)
+            if routine is not None else None
+        )
+        if state.last_update_tick >= 0 and routine_key != state.last_routine_key:
+            reasons.append("routine_transition")
         if state.last_goal_id is not None and agent.goal.goal_id != state.last_goal_id:
             reasons.append("goal_change")
         event_ids = frozenset(event.event_id for event in context.active_events)
@@ -92,7 +100,7 @@ class AdaptiveScheduler:
         if elapsed >= self.max_update_interval:
             reasons.append("maximum_interval")
         urgent = any(reason in reasons for reason in (
-            "initial", "activity_transition", "goal_change", "event_change"
+            "initial", "activity_transition", "routine_transition", "goal_change", "event_change"
         ))
         due_to_relevance = (
             elapsed >= self.min_update_interval
@@ -190,6 +198,11 @@ class AdaptiveScheduler:
                         self.simulation.record_conversation(agent.agent_id, target_id)
             state.last_update_tick = self.simulation.current_tick
             state.last_activity = agent.current_activity
+            routine = context.current_routine
+            state.last_routine_key = (
+                (routine.activity.value, routine.start_tick, routine.end_tick)
+                if routine is not None else None
+            )
             state.last_goal_id = agent.goal.goal_id
             state.last_event_ids = frozenset(event.event_id for event in context.active_events)
             state.last_position = (agent.position.x, agent.position.y)
