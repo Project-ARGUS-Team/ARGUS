@@ -139,13 +139,20 @@ class AdaptiveScheduler:
                 continue
 
             provider_used = "primary"
+            primary_error = None
             try:
                 delta = self.gateway.request_cognitive_update(context)
             except Exception as exc:
+                primary_error = f"{type(exc).__name__}: {exc}"
+                print(
+                    f"[ARGUS PROVIDER ERROR] agent={agent.agent_id} "
+                    f"provider=primary error={primary_error}",
+                    flush=True,
+                )
                 if self.fallback_gateway is None:
                     decisions[agent.agent_id] = {
                         "decision": "error", "score": round(score.score, 3),
-                        "reasons": reasons, "error": f"{type(exc).__name__}: {exc}",
+                        "reasons": reasons, "error": primary_error,
                     }
                     continue
                 provider_used = "fallback"
@@ -221,6 +228,7 @@ class AdaptiveScheduler:
             decisions[agent.agent_id] = {
                 "decision": "updated", "score": round(score.score, 3),
                 "reasons": reasons, "provider": provider_used,
+                "primary_error": primary_error,
             }
 
             action = agent.current_action
