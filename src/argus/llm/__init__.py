@@ -12,6 +12,11 @@ from argus.llm.memory import (
 from argus.llm.memory_fallback import DeterministicMemoryProvider
 from argus.llm.mock import MockLLMProvider
 from argus.llm.providers.openai_compatible import OpenAICompatibleConversationProvider
+from argus.llm.routine_cognition import (
+    OllamaRoutineCognitionProvider,
+    OpenAICompatibleRoutineCognitionProvider,
+    RoutineCognitionProvider,
+)
 
 __all__ = [
     "LLMGateway",
@@ -26,4 +31,7 @@ __all__ = [
     "MockLLMProvider",
     "OllamaMemoryProvider",
     "ScenarioLLMProvider",
+    "RoutineCognitionProvider",
+    "OllamaRoutineCognitionProvider",
+    "OpenAICompatibleRoutineCognitionProvider",
 ]
