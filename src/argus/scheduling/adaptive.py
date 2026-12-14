@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from argus.llm.gateway import LLMGateway
+from argus.llm.conversation_llm import ConversationCognitionProvider
 from argus.scheduling.relevance import RuleBasedRelevanceScorer
 from argus.simulation.agent import ActionType, ActivityType
 from argus.simulation.simulation import Simulation
@@ -37,6 +38,7 @@ class AdaptiveScheduler:
         max_update_interval: int = 24,
         min_update_interval: int = 3,
         fallback_gateway: LLMGateway | None = None,
+        conversation_provider: ConversationCognitionProvider | None = None,
     ) -> None:
         if not 0.0 <= relevance_threshold <= 1.0:
             raise ValueError("relevance_threshold must be between 0 and 1")
@@ -45,6 +47,8 @@ class AdaptiveScheduler:
         self.simulation = simulation
         self.gateway = gateway
         self.fallback_gateway = fallback_gateway
+        self.conversation_provider = conversation_provider
+        self.last_conversation_debug: dict[str, object] = {}
         self.relevance_threshold = relevance_threshold
         self.max_update_interval = max_update_interval
         self.min_update_interval = min_update_interval
@@ -130,7 +134,60 @@ class AdaptiveScheduler:
                 self.total_fallbacks += 1
                 delta = self.fallback_gateway.request_cognitive_update(context)
 
+            previous_action = agent.current_action
             self.simulation.apply_state_delta(agent.agent_id, delta)
+            current_action = agent.current_action
+            started_interaction = (
+                current_action is not None
+                and current_action.action_type == ActionType.INTERACT
+                and current_action.target_agent_id is not None
+                and (
+                    previous_action is None
+                    or previous_action.action_type != ActionType.INTERACT
+                    or previous_action.target_agent_id != current_action.target_agent_id
+                )
+            )
+            if started_interaction:
+                target_id = current_action.target_agent_id
+                target = self.simulation.agents.get(target_id)
+                if target is not None and self.simulation.claim_interaction(agent.agent_id, target_id):
+                    conversation = None
+                    if self.conversation_provider is not None:
+                        try:
+                            recent = tuple(
+                                memory.summary for memory in agent.memories
+                                if memory.kind == "conversation"
+                            )[-4:]
+                            conversation = self.conversation_provider.generate(
+                                agent, target, recent_topics=recent
+                            )
+                        except Exception as exc:
+                            self.last_conversation_debug = {
+                                "status": "fallback",
+                                "error": f"{type(exc).__name__}: {exc}",
+                                "provider_debug": getattr(self.conversation_provider, "last_debug", {}),
+                            }
+                    if conversation is not None:
+                        self.last_conversation_debug = {
+                            "status": "llm",
+                            "topic": conversation.topic,
+                            "summary": conversation.summary,
+                            "provider_debug": getattr(self.conversation_provider, "last_debug", {}),
+                        }
+                        self.simulation.add_memory(
+                            agent.agent_id, kind="conversation",
+                            summary=f"Talked with {target_id} about {conversation.topic}: {conversation.summary}",
+                            importance=0.8, related_agent_ids=(target_id,),
+                        )
+                        self.simulation.add_memory(
+                            target_id, kind="conversation",
+                            summary=f"Talked with {agent.agent_id} about {conversation.topic}: {conversation.summary}",
+                            importance=0.8, related_agent_ids=(agent.agent_id,),
+                        )
+                        agent.add_thought(self.simulation.current_tick, conversation.summary)
+                        target.add_thought(self.simulation.current_tick, conversation.summary)
+                    else:
+                        self.simulation.record_conversation(agent.agent_id, target_id)
             state.last_update_tick = self.simulation.current_tick
             state.last_activity = agent.current_activity
             state.last_goal_id = agent.goal.goal_id
