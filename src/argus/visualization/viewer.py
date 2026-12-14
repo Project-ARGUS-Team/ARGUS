@@ -22,7 +22,7 @@ from argus.llm.routine_cognition import (
 
 
 class SimulationViewer:
-    """Slow, inspectable town-scale viewer for baseline behavior."""
+    """Inspectable town-scale viewer for adaptive daily cognition."""
 
     def __init__(
         self,
@@ -174,7 +174,7 @@ class SimulationViewer:
 
         tk.Label(
             inspector_content,
-            text="CONVERSATION PROVIDER",
+            text="COGNITION PROVIDER",
             font=("TkDefaultFont", 10, "bold"),
         ).pack(anchor=tk.W)
 
@@ -226,7 +226,7 @@ class SimulationViewer:
 
         self.model_status = tk.Label(
             inspector_content,
-            text="Checking local Ollama models. Cloud credentials are read from environment variables.",
+            text="Daily cognition and social conversations use this provider. Cloud credentials are read from environment variables.",
             justify=tk.LEFT,
             anchor=tk.W,
             wraplength=310,
@@ -775,7 +775,7 @@ class SimulationViewer:
 
 
     def step(self) -> None:
-        """Run one full-frequency cognitive baseline tick and redraw."""
+        """Run one adaptive cognitive scheduling tick and redraw."""
         self.scheduler.step()
         self._draw()
 
