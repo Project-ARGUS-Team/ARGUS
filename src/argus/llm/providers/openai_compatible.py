@@ -1,4 +1,4 @@
-"""OpenAI-compatible hosted API provider for ARGUS conversations.
+""""OpenAI-compatible hosted API provider for ARGUS conversations.
 
 Configuration is read from environment variables so API credentials are never
 stored in simulation state, source control, or the viewer's visible controls.
@@ -80,13 +80,13 @@ class OpenAICompatibleConversationProvider:
         speaker_job = speaker.profile.occupation if speaker.profile else "resident"
         listener_job = listener.profile.occupation if listener.profile else "resident"
         history = self._compact_history(recent_topics)
-        history_text = "\n".join(f"- {item}" for item in history) or "None"
+        history_text = "\\n".join(f"- {item}" for item in history) or "None"
         prompt = (
-            "Create one brief, believable interaction in a simulated town.\n"
-            f"Speaker: {speaker_name} ({speaker_job})\n"
-            f"Listener: {listener_name} ({listener_job})\n"
-            "Recent shared memories (facts to remember, not repeat):\n"
-            f"{history_text}\n"
+            "Create one brief, believable interaction in a simulated town.\\n"
+            f"Speaker: {speaker_name} ({speaker_job})\\n"
+            f"Listener: {listener_name} ({listener_job})\\n"
+            "Recent shared memories (facts to remember, not repeat):\\n"
+            f"{history_text}\\n"
             "Generate a new everyday exchange consistent with both agents. "
             "Prefer advancing a remembered plan or preference when relevant. "
             "Keep the summary under 20 words, in third person, describing only "
@@ -116,13 +116,16 @@ class OpenAICompatibleConversationProvider:
             method="POST",
         )
         self.call_count += 1
+        http_status: int | None = None
         try:
             with request.urlopen(req, timeout=self.timeout) as response:
+                http_status = response.status
                 raw: dict[str, Any] = json.loads(response.read().decode("utf-8"))
         except Exception as exc:
             self.last_debug = {
                 "provider": "cloud_api",
                 "model": self.model,
+                "http_status": http_status,
                 "total_seconds": round(perf_counter() - started, 4),
                 "error": f"{type(exc).__name__}: {exc}",
             }
@@ -133,13 +136,88 @@ class OpenAICompatibleConversationProvider:
 
         choices = raw.get("choices") or []
         if not choices:
+            self.last_debug = {
+                "provider": "cloud_api",
+                "model": self.model,
+                "http_status": http_status,
+                "response_keys": sorted(raw.keys()),
+                "total_seconds": round(perf_counter() - started, 4),
+                "validation": "no_choices",
+            }
             raise ValueError("Cloud API returned no completion choices")
-        message = choices[0].get("message") or {}
-        response_text = message.get("content") or ""
-        parsed = json.loads(response_text)
+
+        choice = choices[0] or {}
+        message = choice.get("message") or {}
+        content = message.get("content")
+        finish_reason = choice.get("finish_reason")
+        reasoning_present = bool(
+            message.get("reasoning_content")
+            or (message.get("provider_specific_fields") or {}).get("reasoning")
+        )
+        response_text = content if isinstance(content, str) else ""
+        response_metadata = {
+            "provider": "cloud_api",
+            "model": self.model,
+            "http_status": http_status,
+            "finish_reason": finish_reason,
+            "message_role": message.get("role"),
+            "content_type": type(content).__name__,
+            "content_chars": len(response_text),
+            "reasoning_fields_present": reasoning_present,
+        }
+
+        if not response_text.strip():
+            self.last_debug = {
+                **response_metadata,
+                "total_seconds": round(perf_counter() - started, 4),
+                "validation": "empty_or_non_string_content",
+            }
+            print(
+                "[ARGUS CONVERSATION ERROR] cloud response had no usable message.content "
+                f"metadata={self.last_debug}",
+                flush=True,
+            )
+            raise ValueError(
+                "Cloud API returned empty or non-string message.content "
+                f"(finish_reason={finish_reason!r}, content_type={type(content).__name__})"
+            )
+
+        try:
+            parsed = json.loads(response_text)
+        except json.JSONDecodeError as exc:
+            self.last_debug = {
+                **response_metadata,
+                "total_seconds": round(perf_counter() - started, 4),
+                "validation": "invalid_json_content",
+                "json_error": f"{exc.msg} at line {exc.lineno}, column {exc.colno}",
+            }
+            print(
+                "[ARGUS CONVERSATION ERROR] cloud response content was not valid JSON "
+                f"metadata={self.last_debug}",
+                flush=True,
+            )
+            raise ValueError(
+                "Cloud API message.content was not valid JSON "
+                f"(finish_reason={finish_reason!r}, chars={len(response_text)}, "
+                f"error={exc.msg} at line {exc.lineno}, column {exc.colno})"
+            ) from exc
+
+        if not isinstance(parsed, dict):
+            self.last_debug = {
+                **response_metadata,
+                "total_seconds": round(perf_counter() - started, 4),
+                "validation": "json_not_object",
+            }
+            raise ValueError("Cloud API message.content JSON was not an object")
+
         topic = str(parsed.get("topic", "everyday plans")).strip()
         summary = str(parsed.get("summary", "")).strip()
         if not summary:
+            self.last_debug = {
+                **response_metadata,
+                "total_seconds": round(perf_counter() - started, 4),
+                "validation": "empty_summary",
+            }
             raise ValueError("Cloud API returned no conversation summary")
 
         normalized = " ".join(summary.lower().split())
@@ -159,8 +237,7 @@ class OpenAICompatibleConversationProvider:
         prompt_tokens = usage.get("prompt_tokens")
         elapsed = perf_counter() - started
         self.last_debug = {
-            "provider": "cloud_api",
-            "model": self.model,
+            **response_metadata,
             "speaker": speaker_name,
             "listener": listener_name,
             "total_seconds": round(elapsed, 4),
@@ -172,7 +249,6 @@ class OpenAICompatibleConversationProvider:
                 if isinstance(completion_tokens, (int, float)) and elapsed > 0
                 else None
             ),
-            "response_chars": len(response_text),
             "duplicate": duplicate,
             "validation": "duplicate_rejected" if duplicate else "accepted",
             "topic": topic,
@@ -180,8 +256,9 @@ class OpenAICompatibleConversationProvider:
         }
         print(
             f"[ARGUS CONVERSATION] provider=cloud_api model={self.model!r} "
-            f"total={elapsed:.2f}s tokens={completion_tokens} "
-            f"duplicate={duplicate}",
+            f"http={http_status} finish={finish_reason!r} "
+            f"content_chars={len(response_text)} reasoning={reasoning_present} "
+            f"total={elapsed:.2f}s tokens={completion_tokens} duplicate={duplicate}",
             flush=True,
         )
         if duplicate:
