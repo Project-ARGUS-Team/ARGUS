@@ -1,14 +1,7 @@
-""""OpenAI-compatible hosted API provider for ARGUS conversations.
+"""OpenAI-compatible hosted API provider for ARGUS conversations.
 
 Configuration is read from environment variables so API credentials are never
 stored in simulation state, source control, or the viewer's visible controls.
-
-Required:
-    ARGUS_LLM_API_KEY
-    ARGUS_LLM_API_MODEL
-
-Optional:
-    ARGUS_LLM_API_BASE_URL (defaults to https://api.openai.com/v1)
 """
 
 from __future__ import annotations
@@ -66,13 +59,9 @@ class OpenAICompatibleConversationProvider:
         recent_topics: tuple[str, ...] = (),
     ) -> ConversationCandidate:
         if not self.api_key:
-            raise RuntimeError(
-                "Cloud API key is not configured. Set ARGUS_LLM_API_KEY."
-            )
+            raise RuntimeError("Cloud API key is not configured. Set ARGUS_LLM_API_KEY.")
         if not self.model:
-            raise RuntimeError(
-                "Cloud API model is not configured. Set ARGUS_LLM_API_MODEL."
-            )
+            raise RuntimeError("Cloud API model is not configured. Set ARGUS_LLM_API_MODEL.")
 
         started = perf_counter()
         speaker_name = speaker.profile.name if speaker.profile else speaker.agent_id
@@ -80,13 +69,13 @@ class OpenAICompatibleConversationProvider:
         speaker_job = speaker.profile.occupation if speaker.profile else "resident"
         listener_job = listener.profile.occupation if listener.profile else "resident"
         history = self._compact_history(recent_topics)
-        history_text = "\\n".join(f"- {item}" for item in history) or "None"
+        history_text = "\n".join(f"- {item}" for item in history) or "None"
         prompt = (
-            "Create one brief, believable interaction in a simulated town.\\n"
-            f"Speaker: {speaker_name} ({speaker_job})\\n"
-            f"Listener: {listener_name} ({listener_job})\\n"
-            "Recent shared memories (facts to remember, not repeat):\\n"
-            f"{history_text}\\n"
+            "Create one brief, believable interaction in a simulated town.\n"
+            f"Speaker: {speaker_name} ({speaker_job})\n"
+            f"Listener: {listener_name} ({listener_job})\n"
+            "Recent shared memories (facts to remember, not repeat):\n"
+            f"{history_text}\n"
             "Generate a new everyday exchange consistent with both agents. "
             "Prefer advancing a remembered plan or preference when relevant. "
             "Keep the summary under 20 words, in third person, describing only "
@@ -129,7 +118,6 @@ class OpenAICompatibleConversationProvider:
                 "total_seconds": round(perf_counter() - started, 4),
                 "error": f"{type(exc).__name__}: {exc}",
             }
-            # Never include request headers or the API key in diagnostics.
             raise RuntimeError(
                 f"Cloud conversation request failed: {type(exc).__name__}: {exc}"
             ) from exc
