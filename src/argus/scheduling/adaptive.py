@@ -40,11 +40,14 @@ class AdaptiveScheduler:
         min_update_interval: int = 3,
         fallback_gateway: LLMGateway | None = None,
         conversation_provider: ConversationCognitionProvider | None = None,
+        max_updates_per_tick: int = 2,
     ) -> None:
         if not 0.0 <= relevance_threshold <= 1.0:
             raise ValueError("relevance_threshold must be between 0 and 1")
         if min_update_interval < 1 or max_update_interval < min_update_interval:
             raise ValueError("invalid update interval bounds")
+        if max_updates_per_tick < 1:
+            raise ValueError("max_updates_per_tick must be positive")
         self.simulation = simulation
         self.gateway = gateway
         self.fallback_gateway = fallback_gateway
@@ -53,6 +56,7 @@ class AdaptiveScheduler:
         self.relevance_threshold = relevance_threshold
         self.max_update_interval = max_update_interval
         self.min_update_interval = min_update_interval
+        self.max_updates_per_tick = max_updates_per_tick
         self.scorer = RuleBasedRelevanceScorer()
         self._states: dict[str, AgentScheduleState] = {}
         self.total_cognitive_updates = 0
@@ -125,6 +129,12 @@ class AdaptiveScheduler:
                 decisions[agent.agent_id] = {
                     "decision": "deferred", "score": round(score.score, 3),
                     "reasons": [], "next_due_tick": state.last_update_tick + self.max_update_interval,
+                }
+                continue
+            if updates >= self.max_updates_per_tick:
+                decisions[agent.agent_id] = {
+                    "decision": "queued", "score": round(score.score, 3),
+                    "reasons": reasons,
                 }
                 continue
 
