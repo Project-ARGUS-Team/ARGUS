@@ -97,6 +97,7 @@ def test_adaptive_scheduler_updates_initially_then_defers():
         relevance_threshold=1.0,
         max_update_interval=24,
         min_update_interval=3,
+        max_updates_per_tick=len(simulation.agents),
     )
 
     first_updates = scheduler.step()
