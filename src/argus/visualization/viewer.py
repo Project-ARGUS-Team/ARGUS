@@ -34,6 +34,7 @@ class SimulationViewer:
         self.running = False
         self.speed = 1.0
         self.selected_agent_id: str | None = None
+        self._step_in_progress = False
         self._install_scenario(scenario)
 
         self.root = tk.Tk()
@@ -279,7 +280,12 @@ class SimulationViewer:
             "model",
             "qwen2.5-coder:7b-instruct",
         )
-        self._provider_mode = getattr(self, "_provider_mode", "Local Ollama")
+        default_mode = (
+            "Cloud API"
+            if os.getenv("ARGUS_LLM_API_KEY") and os.getenv("ARGUS_LLM_API_MODEL")
+            else "Local Ollama"
+        )
+        self._provider_mode = getattr(self, "_provider_mode", default_mode)
         self._api_model = getattr(
             self,
             "_api_model",
@@ -775,9 +781,74 @@ class SimulationViewer:
 
 
     def step(self) -> None:
-        """Run one adaptive cognitive scheduling tick and redraw."""
-        self.scheduler.step()
-        self._draw()
+        """Run one scheduling tick off the UI thread and redraw on completion."""
+        if self._step_in_progress:
+            return
+        self._step_in_progress = True
+        from time import perf_counter
+        started = perf_counter()
+
+        def run_scheduler() -> None:
+            error = None
+            updates = 0
+            try:
+                updates = self.scheduler.step()
+            except Exception as exc:
+                error = exc
+            elapsed = perf_counter() - started
+
+            def finish_on_ui_thread() -> None:
+                self._step_in_progress = False
+                if error is not None:
+                    print(
+                        f"[ARGUS ERROR] tick={self.simulation.current_tick} "
+                        f"{type(error).__name__}: {error}",
+                        flush=True,
+                    )
+                    self.model_status.config(
+                        text=f"Simulation step failed: {type(error).__name__}: {error}"
+                    )
+                else:
+                    decisions = self.scheduler.last_decisions
+                    counts = {
+                        name: sum(item.get("decision") == name for item in decisions.values())
+                        for name in ("updated", "deferred", "queued", "error")
+                    }
+                    print(
+                        f"[ARGUS TICK] tick={self.simulation.current_tick} "
+                        f"updates={updates} deferred={counts['deferred']} "
+                        f"queued={counts['queued']} errors={counts['error']} "
+                        f"fallback_total={self.scheduler.total_fallbacks} "
+                        f"step_seconds={elapsed:.2f}",
+                        flush=True,
+                    )
+                    for agent_id, decision in decisions.items():
+                        if decision.get("decision") in {"updated", "error"}:
+                            agent = self.simulation.agents.get(agent_id)
+                            action = agent.current_action if agent else None
+                            action_name = action.action_type.value if action else "none"
+                            print(
+                                f"[ARGUS AGENT] {agent_id} "
+                                f"decision={decision.get('decision')} "
+                                f"provider={decision.get('provider', 'n/a')} "
+                                f"action={action_name} "
+                                f"activity={agent.current_activity.value if agent else 'n/a'} "
+                                f"goal={agent.goal.description if agent else 'n/a'} "
+                                f"reasons={','.join(decision.get('reasons', []))} "
+                                f"error={decision.get('error', '')}",
+                                flush=True,
+                            )
+                self._draw()
+                if self.running and not self.paused:
+                    delay = max(40, int(500 / self.speed))
+                    self.root.after(delay, self._run_frame)
+
+            try:
+                self.root.after(0, finish_on_ui_thread)
+            except (RuntimeError, tk.TclError):
+                self._step_in_progress = False
+
+        threading.Thread(target=run_scheduler, daemon=True).start()
 
     def play(self) -> None:
         """Start continuous simulation playback."""
@@ -794,6 +865,11 @@ class SimulationViewer:
 
     def reset(self) -> None:
         """Reset by rebuilding the deterministic scenario."""
+        if self._step_in_progress:
+            self.model_status.config(
+                text="Wait for the current cognitive update to finish before resetting."
+            )
+            return
         self.running = False
         self.paused = True
         self.selected_agent_id = None
@@ -803,12 +879,9 @@ class SimulationViewer:
         self._draw()
 
     def _run_frame(self) -> None:
-        if not self.running or self.paused:
+        if not self.running or self.paused or self._step_in_progress:
             return
-        self.scheduler.step()
-        self._draw()
-        delay = max(40, int(500 / self.speed))
-        self.root.after(delay, self._run_frame)
+        self.step()
 
     def run(self) -> None:
         """Start the viewer event loop."""
