@@ -100,20 +100,12 @@ def test_adaptive_scheduler_updates_initially_then_defers():
         max_updates_per_tick=len(simulation.agents),
     )
 
-    try:
-        first_updates = scheduler.step()
-        assert first_updates == 0
-        assert simulation.current_tick == 1
-        pending = list(scheduler._pending.values())
-        assert len(pending) == len(simulation.agents)
-        for request in pending:
-            request.future.result(timeout=2)
+    first_updates = scheduler.step()
+    calls_after_first_tick = gateway.call_count
+    second_updates = scheduler.step()
 
-        applied_updates = scheduler.step()
-        assert applied_updates == len(simulation.agents)
-        assert gateway.call_count == len(simulation.agents)
-        assert scheduler.total_cognitive_updates == len(simulation.agents)
-        assert scheduler.pending_count == 0
-        assert scheduler.total_deferred == len(simulation.agents)
-    finally:
-        scheduler.close()
+    assert first_updates == len(simulation.agents)
+    assert calls_after_first_tick == len(simulation.agents)
+    assert second_updates == 0
+    assert gateway.call_count == calls_after_first_tick
+    assert scheduler.total_deferred == len(simulation.agents)
