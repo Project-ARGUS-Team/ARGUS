@@ -275,6 +275,9 @@ class SimulationViewer:
         self.root.after(0, self._refresh_ollama_models)
 
     def _install_scenario(self, scenario: BaselineScenario) -> None:
+        previous_scheduler = getattr(self, "scheduler", None)
+        if previous_scheduler is not None:
+            previous_scheduler.close()
         selected_model = getattr(
             getattr(self, "ollama_provider", None),
             "model",
@@ -774,7 +777,10 @@ class SimulationViewer:
                 f"Agents {len(self.simulation.agents)}\n"
                 f"Cognitive updates {self.scheduler.total_cognitive_updates}\n"
                 f"Deferred decisions {self.scheduler.total_deferred}\n"
-                f"Fallback updates {self.scheduler.total_fallbacks}"
+                f"Fallback updates {self.scheduler.total_fallbacks}\n"
+                f"Pending cognition {self.scheduler.pending_count}\n"
+                f"Stale results discarded {self.scheduler.total_stale_results}\n"
+                f"Last inference {self.scheduler.last_inference_seconds:.2f}s"
                 f"{debug_line}"
             )
         )
@@ -812,12 +818,13 @@ class SimulationViewer:
                     decisions = self.scheduler.last_decisions
                     counts = {
                         name: sum(item.get("decision") == name for item in decisions.values())
-                        for name in ("updated", "deferred", "queued", "error")
+                        for name in ("updated", "deferred", "queued", "error", "submitted", "in_flight", "stale")
                     }
                     print(
                         f"[ARGUS TICK] tick={self.simulation.current_tick} "
                         f"updates={updates} deferred={counts['deferred']} "
-                        f"queued={counts['queued']} errors={counts['error']} "
+                        f"queued={counts['queued']} pending={self.scheduler.pending_count} "
+                        f"stale={self.scheduler.total_stale_results} errors={counts['error']} "
                         f"fallback_total={self.scheduler.total_fallbacks} "
                         f"step_seconds={elapsed:.2f}",
                         flush=True,
