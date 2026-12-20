@@ -18,6 +18,7 @@ class AgentScheduleState:
     last_routine_key: tuple[str, int, int] | None = None
     last_goal_id: str | None = None
     last_event_ids: frozenset[str] = field(default_factory=frozenset)
+    last_nearby_agent_ids: frozenset[str] = field(default_factory=frozenset)
     last_position: tuple[float, float] | None = None
 
 
@@ -82,11 +83,13 @@ class AdaptiveScheduler:
         event_ids = frozenset(event.event_id for event in context.active_events)
         if event_ids != state.last_event_ids:
             reasons.append("event_change")
-        if context.nearby_agents and (
+        nearby_ids = frozenset(item.agent_id for item in context.nearby_agents)
+        newly_nearby = nearby_ids - state.last_nearby_agent_ids
+        if newly_nearby and (
             agent.current_action is None
             or agent.current_action.action_type != ActionType.INTERACT
         ):
-            reasons.append("social_proximity")
+            reasons.append("new_social_encounter")
         if (
             agent.current_action is None
             and agent.current_activity not in {ActivityType.SLEEP, ActivityType.HOME}
@@ -101,7 +104,10 @@ class AdaptiveScheduler:
             self.simulation.current_tick - state.last_update_tick
             if state.last_update_tick >= 0 else self.max_update_interval
         )
-        if elapsed >= self.max_update_interval:
+        # A periodic refresh must not interrupt a valid wait/work/travel action.
+        # Maximum-interval cognition is only a recovery mechanism when an agent
+        # has no action to execute; routine and event transitions remain triggers.
+        if elapsed >= self.max_update_interval and agent.current_action is None:
             reasons.append("maximum_interval")
         urgent = any(reason in reasons for reason in (
             "initial", "activity_transition", "routine_transition", "goal_change", "event_change"
@@ -222,6 +228,7 @@ class AdaptiveScheduler:
             )
             state.last_goal_id = agent.goal.goal_id
             state.last_event_ids = frozenset(event.event_id for event in context.active_events)
+            state.last_nearby_agent_ids = frozenset(item.agent_id for item in context.nearby_agents)
             state.last_position = (agent.position.x, agent.position.y)
             self.total_cognitive_updates += 1
             updates += 1
