@@ -8,6 +8,7 @@ import os
 import threading
 import tkinter as tk
 from urllib import request
+from pathlib import Path
 
 from argus.llm.demo import ScenarioLLMProvider
 from argus.scheduling.adaptive import AdaptiveScheduler
@@ -270,6 +271,8 @@ class SimulationViewer:
             text="Reset",
             command=self.reset,
         ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.map_image = tk.PhotoImage(file=Path(__file__).with_name("village_map.png"))
 
         self._draw()
         self.root.after(0, self._refresh_ollama_models)
@@ -609,40 +612,15 @@ class SimulationViewer:
         self.canvas.delete("all")
         current_tick = self.simulation.current_tick
 
-        for road in self.scenario.roads:
-            x1, y1 = self._screen(road.start.x, road.start.y)
-            x2, y2 = self._screen(road.end.x, road.end.y)
-            self.canvas.create_line(
-                x1, y1, x2, y2,
-                fill="#374151",
-                width=12,
-            )
-            self.canvas.create_line(
-                x1, y1, x2, y2,
-                fill="#6b7280",
-                width=4,
-            )
-
+        self.canvas.create_image(0, 0, image=self.map_image, anchor=tk.NW)
+        
         for landmark in self.scenario.landmarks:
-            x, y = self._screen(
-                landmark.position.x,
-                landmark.position.y,
+            x, y = self._screen(landmark.position.x, landmark.position.y)
+            label = self.canvas.create_text(x, y + 24, text=landmark.name, fill="#202030")
+            box = self.canvas.create_rectangle(
+                self.canvas.bbox(label), fill="#f8f8f0", outline="#303040"
             )
-            radius = landmark.radius * self.scale
-            self.canvas.create_oval(
-                x - radius,
-                y - radius,
-                x + radius,
-                y + radius,
-                outline="#4b5563",
-                width=2,
-            )
-            self.canvas.create_text(
-                x,
-                y,
-                text=landmark.name,
-                fill="#d1d5db",
-            )
+            self.canvas.tag_lower(box, label)
 
         for event in self.simulation.state.events.values():
             if not event.is_active(current_tick):
