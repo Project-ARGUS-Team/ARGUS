@@ -223,6 +223,8 @@ def create_interaction_scenario(seed: int = 84) -> BaselineScenario:
         world=world,
         roads=roads,
     )
+    # World events are intentionally absent at initialization. Only explicit
+    # external requests (the viewer's manual controls) activate village events.
     landmark_map = {landmark.landmark_id: landmark for landmark in landmarks}
     routine_rng = random.Random(seed + 20_000)
     agents = list(simulation.agents.values())

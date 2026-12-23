@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 from argus.llm.gateway import LLMGateway
-from argus.llm.conversation_llm import ConversationCognitionProvider
+from argus.llm.conversation_llm import ConversationCognitionProvider, generate_grounded_conversation
 from argus.llm.memory import MemoryManager
 from argus.scheduling.relevance import IRelevanceScorer
 from argus.simulation.simulation import Simulation
@@ -177,10 +177,10 @@ class BaselineScheduler:
                                     recent_conversations + target_recent_conversations
                                 )
                             )[-6:]
-                            conversation = self.conversation_provider.generate(
-                                agent,
-                                target,
-                                recent_topics=recent_context,
+                            conversation = generate_grounded_conversation(
+                                self.conversation_provider, agent, target, recent_topics=recent_context,
+                                active_event_types=tuple(e.event_type for e in self.simulation.state.events.values()
+                                                         if e.is_active(self.simulation.current_tick)),
                             )
                         except Exception as exc:
                             print(f"[ARGUS CONVERSATION ERROR] scheduler caught {type(exc).__name__}: {exc}", flush=True)

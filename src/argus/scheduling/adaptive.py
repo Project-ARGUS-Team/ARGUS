@@ -6,7 +6,10 @@ from dataclasses import dataclass, field, replace
 
 from argus.llm.gateway import LLMGateway
 from argus.llm.memory_retrieval import MemoryRetriever
-from argus.llm.conversation_llm import ConversationCognitionProvider
+from argus.llm.conversation_llm import ConversationCognitionProvider, generate_grounded_conversation
+from argus.llm.event_grounding import (
+    UnsupportedWorldEvent, grounded_memories, unsupported_event, validate_event_claim, world_event_types,
+)
 from argus.scheduling.relevance import RuleBasedRelevanceScorer
 from argus.simulation.agent import Action, ActionType, ActivityType, Goal
 from argus.simulation.context import StateDelta
@@ -205,13 +208,15 @@ class AdaptiveScheduler:
                 if options:
                     # Retrieve at most two episodes in the actual inference call.
                     memories = MemoryRetriever(limit=2).retrieve(
-                        [m for m in agent.memories if m.kind in {"conversation", "daily_choice"}],
+                        [m for m in grounded_memories(agent.memories, world_event_types(context))
+                         if m.kind in {"conversation", "daily_choice"}],
                         current_tick=tick,
                         query=" ".join([context.current_routine.description, *reasons,
                                         *(o.label for o in options)]),
                     )
                     intention = remembered_plan(
-                        [m for m in agent.memories if 0 <= tick - m.tick <= 720], options
+                        [m for m in grounded_memories(agent.memories, world_event_types(context))
+                         if 0 <= tick - m.tick <= 720], options
                     ) if new_slot else None
                     if intention is not None:
                         memories = (*tuple(m for m in memories if m.summary != intention.summary)[-1:], intention)
@@ -270,7 +275,7 @@ class AdaptiveScheduler:
             reasons = ['committed_choice'] if plan else ['routine_execution']
         return False, score, reasons, context, routine_delta, interval
 
-    def _finish_daily_choice(self, agent, context, delta, provider_used):
+    def _finish_daily_choice(self, agent, context, delta, provider_used, fallback_reason=None):
         """Commit a validated choice for the current routine window."""
         tick = self.simulation.current_tick
         options = {o.option_id: o for o in context.decision_options}
@@ -279,9 +284,11 @@ class AdaptiveScheduler:
                 raise ValueError("Provider returned no valid everyday option/reason")
             option = options[delta.decision_option_id]
             reason = delta.decision_reason
+            # Enforce grounding even for custom providers that bypass JSON parsing.
+            validate_event_claim(reason, world_event_types(context))
         else:
             option = options.get("continue") or next(iter(options.values()))
-            reason = "Model unavailable; safe routine alternative."
+            reason = fallback_reason or "Model unavailable; safe routine alternative."
         goal = Goal(f"{agent.agent_id}-choice-{tick}", option.label, option.position,
                     context.current_routine.importance)
         self._overrides.pop(agent.agent_id, None)
@@ -291,6 +298,13 @@ class AdaptiveScheduler:
                          if e.event_type == "community_fair" and e.is_active(tick)]
             if fair_ends:
                 expires = min(expires, max(fair_ends))
+        if "rain" in world_event_types(context) and (
+            option.label.startswith("Shelter") or unsupported_event(reason, world_event_types(context) - {"rain"}) == "rain"
+        ):
+            rain_ends = [e.end_tick + 1 for e in self.simulation.state.events.values()
+                         if e.event_type == "rain" and e.is_active(tick)]
+            if rain_ends:
+                expires = min(expires, max(rain_ends))
         self._daily_plans[agent.agent_id] = DailyPlan(goal, option.activity, expires)
         self._daily_slots[agent.agent_id] = routine_key(context)
         self._daily_events.setdefault(agent.agent_id, set()).update(
@@ -427,6 +441,8 @@ class AdaptiveScheduler:
                 else:
                     self.total_primary_requests += 1
                     delta = self.gateway.request_cognitive_update(context)
+                    if delta.goal is not None:
+                        validate_event_claim(delta.goal.description, world_event_types(context))
             except Exception as exc:
                 primary_error = f"{type(exc).__name__}: {exc}"
                 print(
@@ -445,7 +461,11 @@ class AdaptiveScheduler:
                 provider_used = "fallback"
                 self.total_fallbacks += 1
                 if everyday:
-                    delta = self._finish_daily_choice(agent, context, StateDelta(), provider_used)
+                    delta = self._finish_daily_choice(
+                        agent, context, StateDelta(), provider_used,
+                        fallback_reason="Inactive event claim rejected; following a valid routine option."
+                        if isinstance(exc, UnsupportedWorldEvent) else None,
+                    )
                 else:
                     delta = routine_delta if self.routine_executor is not None else self.fallback_gateway.request_cognitive_update(context)
 
@@ -501,7 +521,7 @@ class AdaptiveScheduler:
                     self.last_conversation_debug = {}
                     if self.conversation_provider is not None:
                         try:
-                            shared = [m for m in agent.memories
+                            shared = [m for m in grounded_memories(agent.memories, world_event_types(context))
                                       if m.kind == "conversation" and target_id in m.related_agent_ids]
                             latest = max(shared, key=lambda m: m.tick, default=None)
                             older = MemoryRetriever(limit=1).retrieve(
@@ -518,8 +538,9 @@ class AdaptiveScheduler:
                                     f"[Memory retrieval] {speaker_name} recalled D{memory.tick // 720 + 1} "
                                     f"{minutes // 60:02d}:{minutes % 60:02d}: {memory.summary[:160]}")
                             self.total_conversation_requests += 1
-                            conversation = self.conversation_provider.generate(
-                                agent, target, recent_topics=recent
+                            conversation = generate_grounded_conversation(
+                                self.conversation_provider, agent, target, recent_topics=recent,
+                                active_event_types=world_event_types(context),
                             )
                         except Exception as exc:
                             self.last_conversation_debug = {
@@ -551,6 +572,7 @@ class AdaptiveScheduler:
                         agent.add_thought(self.simulation.current_tick, f'[LLM conversation] With {listener_name}: {conversation.topic} — {conversation.summary}')
                         target.add_thought(self.simulation.current_tick, f'[LLM conversation] With {speaker_name}: {conversation.topic} — {conversation.summary}')
                     else:
+                        pair = tuple(sorted((agent.agent_id, target_id)))
                         fallback_conversation = self.simulation.record_conversation(agent.agent_id, target_id)
                         if fallback_conversation is not None:
                             self._log_pair(pair, f"[Fallback conversation] {speaker_name} and {listener_name}: {fallback_conversation.topic} — {fallback_conversation.opening} / {fallback_conversation.follow_up}")

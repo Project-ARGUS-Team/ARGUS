@@ -8,6 +8,7 @@ import os
 from typing import Protocol
 from urllib import request
 
+from argus.llm.event_grounding import grounded_memories, validate_event_claim, world_event_types, world_facts
 from argus.simulation.agent import Action, ActionType, ActivityType, Goal, Vector2
 from argus.simulation.context import AgentContext, StateDelta
 
@@ -31,7 +32,7 @@ def _context_prompt(context: AgentContext) -> str:
         f"importance={routine.importance:.2f}"
         if routine else "No scheduled routine entry is active."
     )
-    memories = "; ".join(memory.summary[:120] for memory in context.memories[-2:]) or "None"
+    memories = "; ".join(memory.summary[:120] for memory in grounded_memories(context.memories, world_event_types(context))[-2:]) or "None"
     nearby = ", ".join(item.agent_id for item in context.nearby_agents[:5]) or "Nobody nearby"
     events = ", ".join(
         f"{event.event_type} at ({event.position.x:.1f},{event.position.y:.1f})"
@@ -52,7 +53,7 @@ def _context_prompt(context: AgentContext) -> str:
         f"Current goal: {goal.description}; importance={goal.importance:.2f}; "
         f"target={_point(goal.target_position)}\n"
         f"Routine now: {routine_text}\n"
-        f"Nearby agents: {nearby}\nEvents: {events}\nMemories: {memories}\n"
+        f"Nearby agents: {nearby}\nEvents: {events}\n{world_facts(world_event_types(context))}\nPast memories: {memories}\n"
         'Schema: {"action":"move|wait|interact","target_x":number|null,'
         '"target_y":number|null,"target_agent_id":string|null,'
         '"activity":"home|commute|work|study|shop|eat|leisure|social|sleep",'
@@ -74,7 +75,7 @@ def _decision_prompt(context: AgentContext) -> str:
         "community_fair": "A community fair is happening at the park.",
         "market_closure": "The village market is closed; do not go there.",
     }.get(e.event_type, e.event_type.replace("_", " ")) for e in context.active_events[:4]) or "None"
-    memories = "; ".join(m.summary[:120] for m in context.memories[-2:]) or "None"
+    memories = "; ".join(m.summary[:120] for m in grounded_memories(context.memories, world_event_types(context))[-2:]) or "None"
     remaining = max(0, (context.decision_until_tick or context.simulation_tick) - context.simulation_tick) * 2
     return (
         "Make one daily-life decision for a village resident. Choose exactly one offered ID. "
@@ -86,8 +87,9 @@ def _decision_prompt(context: AgentContext) -> str:
         f"{profile.occupation if profile else 'resident'}; time {minutes//60:02d}:{minutes%60:02d}.\n"
         f"Doing: {context.current_activity.value}; goal: {context.goal.description[:80]}. "
         f"Schedule: {routine.description if routine else 'none'}. Time available: {remaining} minutes.\n"
-        f"Trigger: {', '.join(context.decision_reasons)}. Events: {events}\n"
-        f"Memories: {memories}\nOptions: {options}\n"
+        f"Trigger: {', '.join(context.decision_reasons)}. Relevant events: {events}\n"
+        f"{world_facts(world_event_types(context))}\n"
+        f"Past memories: {memories}\nOptions: {options}\n"
         'Return {"choice":"one offered ID","reason":"brief reason, under 12 words"}.'
     )
 
@@ -106,6 +108,7 @@ def _to_delta(value: object, context: AgentContext) -> StateDelta:
         reason = value.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("Daily cognition must include a short reason")
+        validate_event_claim(reason, world_event_types(context))
         return StateDelta(decision_option_id=choice, decision_reason=" ".join(reason.split())[:120])
     action_name = str(value.get("action", "wait")).lower()
     action_type = ActionType(action_name)
@@ -124,6 +127,7 @@ def _to_delta(value: object, context: AgentContext) -> StateDelta:
     activity_value = value.get("activity")
     activity = ActivityType(activity_value) if activity_value else None
     description = str(value.get("goal", "")).strip()
+    validate_event_claim(description, world_event_types(context))
     goal = (
         Goal(
             goal_id=context.goal.goal_id,

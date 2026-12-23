@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from inspect import Parameter, signature
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from time import perf_counter
 from typing import Protocol
 from urllib import request
 
+from argus.llm.event_grounding import unsupported_event, validate_event_claim, world_facts
 from argus.simulation.agent import AgentState
 
 
@@ -28,8 +30,29 @@ class ConversationCognitionProvider(Protocol):
         speaker: AgentState,
         listener: AgentState,
         recent_topics: tuple[str, ...] = (),
+        *, active_event_types: tuple[str, ...] = (),
     ) -> ConversationCandidate:
         """Generate a conversation summary."""
+
+
+def generate_grounded_conversation(provider, speaker, listener, recent_topics=(), *, active_event_types=()):
+    """Pass world facts to event-aware providers and guard every result.
+
+    Older custom providers with the original three-argument signature remain
+    supported. Their outputs are still checked before being logged or stored.
+    """
+    recent_topics = tuple(item for item in recent_topics
+                          if unsupported_event(item, active_event_types) is None)
+    parameters = signature(provider.generate).parameters
+    accepts_events = "active_event_types" in parameters or any(
+        p.kind == Parameter.VAR_KEYWORD for p in parameters.values()
+    )
+    kwargs = {"recent_topics": recent_topics}
+    if accepts_events:
+        kwargs["active_event_types"] = tuple(active_event_types)
+    result = provider.generate(speaker, listener, **kwargs)
+    validate_event_claim(f"{result.topic}: {result.summary}", active_event_types)
+    return result
 
 
 class OllamaConversationProvider:
@@ -82,13 +105,16 @@ class OllamaConversationProvider:
         speaker: AgentState,
         listener: AgentState,
         recent_topics: tuple[str, ...] = (),
+        *, active_event_types: tuple[str, ...] = (),
     ) -> ConversationCandidate:
         total_started = perf_counter()
         speaker_name = speaker.profile.name if speaker.profile else speaker.agent_id
         listener_name = listener.profile.name if listener.profile else listener.agent_id
         speaker_job = speaker.profile.occupation if speaker.profile else "resident"
         listener_job = listener.profile.occupation if listener.profile else "resident"
-        compact_history = self._compact_history(recent_topics)
+        compact_history = self._compact_history(tuple(
+            item for item in recent_topics if unsupported_event(item, active_event_types) is None
+        ))
         conversation_history = (
             "\n".join(f"- {memory}" for memory in compact_history)
             if compact_history else "None"
@@ -105,7 +131,8 @@ class OllamaConversationProvider:
                 "Create one brief, believable interaction in a simulated town.\n"
                 f"Speaker: {speaker_name} ({speaker_job})\n"
                 f"Listener: {listener_name} ({listener_job})\n"
-                "Recent shared memories (facts to remember, not repeat):\n"
+                f"{world_facts(active_event_types)}\n"
+                "Recent shared memories (past conversations, not current facts):\n"
                 f"{conversation_history}\n"
                 f"Current activities: {speaker.current_activity.value}, {listener.current_activity.value}.\n"
                 "If shared memories exist, naturally follow up on a previous detail, question or plan. "
@@ -233,6 +260,11 @@ class OllamaConversationProvider:
                 "topic": topic,
                 "summary": summary,
             }
+
+            invalid_event = unsupported_event(f"{topic}: {summary}", active_event_types)
+            if invalid_event is not None:
+                self.last_debug["validation"] = "inactive_event_rejected"
+                validate_event_claim(f"{topic}: {summary}", active_event_types)
 
             if duplicate and attempt == self.max_attempts - 1:
                 self.last_debug["validation"] = "duplicate_rejected"

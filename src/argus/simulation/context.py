@@ -72,6 +72,9 @@ class AgentContext:
     decision_options: tuple[DecisionOption, ...] = ()
     decision_reasons: tuple[str, ...] = ()
     decision_until_tick: int | None = None
+    # All active world event types, even when relevance filtering hides an
+    # event from the current agent's scheduling signals.
+    world_event_types: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

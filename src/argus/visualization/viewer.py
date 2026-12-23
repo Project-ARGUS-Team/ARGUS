@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 from argus.llm.demo import ScenarioLLMProvider
 from argus.scheduling.adaptive import AdaptiveScheduler
-from argus.scheduling.everyday import EVENT_PRESETS, make_village_event
+from argus.scheduling.everyday import EVENT_PRESETS, activate_village_event
 from argus.simulation.agent import ActionType
 from argus.simulation.scenario import BaselineScenario, create_interaction_scenario
 from argus.llm.conversation_llm import OllamaConversationProvider
@@ -209,13 +209,13 @@ class SimulationViewer:
         self.day_label.pack(fill=tk.X)
 
         # Manual scenario controls: inject actual world events, not model answers.
-        card = self._card(body, "Village events")
+        card = self._card(body, "Village events · manual only")
         row = tk.Frame(card, bg=CARD)
         row.pack(fill=tk.X)
         for event_type, (label, _, _) in EVENT_PRESETS.items():
             self._button(row, label, lambda key=event_type: self._inject_event(key)).pack(
                 side=tk.LEFT, expand=True, fill=tk.X, padx=2)
-        self.event_status = self._label(card, "No active events", 9, MUTED, wraplength=self._px(370))
+        self.event_status = self._label(card, "No active events · No rain", 9, MUTED, wraplength=self._px(370))
         self.event_status.pack(fill=tk.X, pady=(self._px(6), 0))
 
         # Selected resident
@@ -382,13 +382,10 @@ class SimulationViewer:
         if self._step_in_progress:
             self.event_status.config(text="Wait for the current decision, then try again.")
             return
-        tick = self.simulation.current_tick
-        if any(e.event_type == event_type and e.is_active(tick)
-               for e in self.simulation.state.events.values()):
+        event = activate_village_event(self.simulation, event_type, self.scenario.landmarks)
+        if event is None:
             self.event_status.config(text="That event is already active.")
             return
-        event = make_village_event(event_type, tick, self.scenario.landmarks)
-        self.simulation.state.events[event.event_id] = event
         print(f"[ARGUS WORLD EVENT] {event.event_type} start={event.start_tick} end={event.end_tick}", flush=True)
         self._draw()
 
@@ -754,7 +751,10 @@ class SimulationViewer:
         active_events = [f"{EVENT_PRESETS.get(e.event_type, (e.event_type,))[0]} "
                          f"({(e.end_tick - tick + 1) * 2} min left)"
                          for e in self.simulation.state.events.values() if e.is_active(tick)]
-        self.event_status.config(text=" · ".join(active_events) or "No active events")
+        if active_events and not any(e.event_type == "rain" and e.is_active(tick)
+                                     for e in self.simulation.state.events.values()):
+            active_events.insert(0, "No rain")
+        self.event_status.config(text=" · ".join(active_events) or "No active events · No rain")
         self.clock_label.config(text=self._time_of_day())
         self.day_label.config(text=(
             f"Day {tick // 720 + 1}, tick {tick}, "

@@ -14,6 +14,7 @@ from typing import Any
 from urllib import request
 
 from argus.llm.conversation_llm import ConversationCandidate
+from argus.llm.event_grounding import unsupported_event, validate_event_claim, world_facts
 from argus.simulation.agent import AgentState
 
 
@@ -57,6 +58,7 @@ class OpenAICompatibleConversationProvider:
         speaker: AgentState,
         listener: AgentState,
         recent_topics: tuple[str, ...] = (),
+        *, active_event_types: tuple[str, ...] = (),
     ) -> ConversationCandidate:
         if not self.api_key:
             raise RuntimeError("Cloud API key is not configured. Set ARGUS_LLM_API_KEY.")
@@ -68,13 +70,16 @@ class OpenAICompatibleConversationProvider:
         listener_name = listener.profile.name if listener.profile else listener.agent_id
         speaker_job = speaker.profile.occupation if speaker.profile else "resident"
         listener_job = listener.profile.occupation if listener.profile else "resident"
-        history = self._compact_history(recent_topics)
+        history = self._compact_history(tuple(
+            item for item in recent_topics if unsupported_event(item, active_event_types) is None
+        ))
         history_text = "\n".join(f"- {item}" for item in history) or "None"
         prompt = (
             "Create one brief, believable interaction in a simulated town.\n"
             f"Speaker: {speaker_name} ({speaker_job})\n"
             f"Listener: {listener_name} ({listener_job})\n"
-            "Recent shared memories (facts to remember, not repeat):\n"
+            f"{world_facts(active_event_types)}\n"
+            "Recent shared memories (past conversations, not current facts):\n"
             f"{history_text}\n"
             "Generate a new everyday exchange consistent with both agents. "
             "Prefer advancing a remembered plan or preference when relevant. "
@@ -249,6 +254,9 @@ class OpenAICompatibleConversationProvider:
             f"total={elapsed:.2f}s tokens={completion_tokens} duplicate={duplicate}",
             flush=True,
         )
+        if unsupported_event(f"{topic}: {summary}", active_event_types):
+            self.last_debug["validation"] = "inactive_event_rejected"
+            validate_event_claim(f"{topic}: {summary}", active_event_types)
         if duplicate:
             raise ValueError("Cloud API returned a duplicate exchange")
         return ConversationCandidate(topic=topic[:80], summary=summary[:200])

@@ -525,3 +525,15 @@ choices, executed plans and explicitly labeled fallbacks. The allocation card
 counts successful everyday decisions separately from requests and conversations.
 The existing forced social-initiation demo policy is still clearly labeled; it
 does not choose everyday destinations on the model's behalf.
+
+
+Events are manual-only: neither scenario creation nor simulation ticks generate
+random world events. The event buttons activate a preset explicitly, and the
+viewer displays rain status. Routine and conversation providers receive the
+authoritative active event list (including explicit no-rain status). Memories
+about inactive events are retained as history but excluded from current
+decision prompts. Event-specific claims referencing inactive events are
+rejected by a conservative vocabulary check before application/storage; the
+scheduler falls back without a retry. Weather-dependent shelter plans expire
+when the actual rain ends. Ordinary free-time decisions and social encounters
+still occur without any active world events.

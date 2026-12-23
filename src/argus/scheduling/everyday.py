@@ -104,15 +104,15 @@ def daily_options(context: AgentContext, routine_delta: StateDelta, landmarks) -
                 continue
             if landmark.position == profile.home_position:
                 activity = ActivityType.EAT if routine.activity == ActivityType.EAT else ActivityType.HOME
-                options.append(DecisionOption("home", "Go home (indoors)", landmark.position, activity))
+                options.append(DecisionOption("home", "Shelter at home" if rain else "Go home", landmark.position, activity))
             elif landmark.landmark_id == "cafe":
                 activity = ActivityType.EAT if routine.activity == ActivityType.EAT else ActivityType.LEISURE
-                options.append(DecisionOption("cafe", "Visit the café (indoors)", landmark.position, activity))
+                options.append(DecisionOption("cafe", "Shelter at the café" if rain else "Visit the café", landmark.position, activity))
             elif flexible and landmark.landmark_id == "market":
                 activity = ActivityType.EAT if routine.activity == ActivityType.EAT else ActivityType.SHOP
                 options.append(DecisionOption("market", "Visit the market", landmark.position, activity))
             elif (flexible or fair) and landmark.landmark_id == "park" and routine.activity != ActivityType.EAT:
-                label = "Attend the park fair" if fair else "Visit the park (outdoors)"
+                label = "Attend the park fair" if fair else "Visit the park"
                 options.append(DecisionOption("park", label, landmark.position,
                                               ActivityType.SOCIAL if fair else ActivityType.LEISURE))
     # A closed destination can also affect an inflexible commute. Offer a safe
@@ -128,3 +128,13 @@ def make_village_event(event_type: str, tick: int, landmarks) -> WorldEvent:
     point = next(l.position for l in landmarks if l.landmark_id == location)
     return WorldEvent(f"manual-{event_type}-{tick}", event_type, point,
                       tick, tick + duration - 1, importance=0.85)
+
+def activate_village_event(simulation, event_type: str, landmarks) -> WorldEvent | None:
+    """Activate a preset only when explicitly called (the viewer event button)."""
+    tick = simulation.current_tick
+    if any(e.event_type == event_type and e.is_active(tick)
+           for e in simulation.state.events.values()):
+        return None
+    event = make_village_event(event_type, tick, landmarks)
+    simulation.state.events[event.event_id] = event
+    return event

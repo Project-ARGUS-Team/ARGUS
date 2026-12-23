@@ -226,6 +226,7 @@ class Simulation:
             relationship_strengths=tuple(sorted(agent.relationships.items())),
             nearby_agents=tuple(nearby_agents),
             active_events=tuple(active_events),
+            world_event_types=tuple(sorted({event.event_type for event in active_events})),
             social_connections=tuple(sorted(agent.social_connections)),
         )
 
