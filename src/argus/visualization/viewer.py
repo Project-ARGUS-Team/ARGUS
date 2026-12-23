@@ -48,7 +48,7 @@ class SimulationViewer:
             ("*activeBackground", "#334155"), ("*activeForeground", "#ffffff"),
             ("*selectBackground", "#2563eb"), ("*insertBackground", "#e2e8f0"),
             ("*highlightBackground", "#334155"), ("*Button.relief", "flat"),
-            ("*Button.padY", 6), ("*Font", "Segoe UI 10"),
+            ("*Button.padY", 6), ("*Font", "{Segoe UI} 10"),
         ):
             self.root.option_add(pattern, value)
         style = ttk.Style(self.root)
