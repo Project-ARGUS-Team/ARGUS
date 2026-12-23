@@ -493,3 +493,35 @@ the HTTP status, response body, completion finish reason, message content,
 and token usage. It never prints request headers or the API key; it also
 redacts the key if the endpoint unexpectedly echoes it in the response.
 Review the output for confidential information before sharing it.
+
+### Everyday cognition in the village viewer
+
+The local Ollama backend is used for one bounded choice at each meal or
+discretionary routine window. Work, study, sleep and ordinary movement continue
+through the deterministic executor. The model chooses from named map locations
+and returns a brief reason; a committed destination is followed using the
+existing road navigator until the routine window ends (fair attendance ends when
+the fair closes). At most two compact memories are supplied, with a recent
+explicit intention about an available location preferred at a flexible window.
+This is not an autonomous calendar or guaranteed execution of a remembered plan.
+
+The **Village events** buttons inject real, time-bounded scenario events:
+
+- **Rain** (90 simulated minutes): slows walking by 25%; triggers a new choice
+  for residents traveling or in flexible time.
+- **Park fair** (120 simulated minutes): offers attendance as an optional
+  leisure/social choice. Essential commitments can continue.
+- **Market closed** (180 simulated minutes): excludes the market from available
+  choices and triggers reassessment for relevant planned or flexible visits.
+
+Events are evaluated once per relevant resident, not polled every tick. If a
+free-time boundary and event coincide, they share the same model request.
+A queued resident gets the next available cognition slot; the viewer keeps the
+clock synchronous with the model call. Pause before injecting an event if a
+cognition tick is in flight, then Step or Play to observe its effects.
+
+The timeline distinguishes scheduling triggers, memory context, real LLM
+choices, executed plans and explicitly labeled fallbacks. The allocation card
+counts successful everyday decisions separately from requests and conversations.
+The existing forced social-initiation demo policy is still clearly labeled; it
+does not choose everyday destinations on the model's behalf.

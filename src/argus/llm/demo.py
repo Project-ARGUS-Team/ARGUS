@@ -209,6 +209,23 @@ class ScenarioLLMProvider:
         return waypoint
 
 
+    def execute_destination(self, context: AgentContext, goal, activity: ActivityType) -> StateDelta:
+        """Follow a committed cognitive destination using the cheap road navigator."""
+        destination = goal.target_position
+        if destination is None:
+            raise ValueError("Committed destination requires a position")
+        if self._distance(context.position, destination) <= self.arrival_radius:
+            self._route_cache.pop(context.agent_id, None)
+            return StateDelta(goal=goal, activity=activity,
+                              action=Action(ActionType.WAIT, target_position=destination))
+        target = self._road_waypoint(
+            context.position, destination, context.agent_id,
+            context.closed_road_ids if context.transport_mode == "car" else (),
+            context.transport_mode == "car",
+        )
+        return StateDelta(goal=goal, activity=activity, travel_destination=destination,
+                          action=Action(ActionType.MOVE, target_position=target))
+
     def _daily_seed(self, context: AgentContext, salt: int = 0) -> int:
         """Create a stable pseudo-random seed for this agent and day."""
         index = self._agent_index(context.agent_id) + 1

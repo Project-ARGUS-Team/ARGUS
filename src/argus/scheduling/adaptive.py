@@ -8,9 +8,12 @@ from argus.llm.gateway import LLMGateway
 from argus.llm.memory_retrieval import MemoryRetriever
 from argus.llm.conversation_llm import ConversationCognitionProvider
 from argus.scheduling.relevance import RuleBasedRelevanceScorer
-from argus.simulation.agent import Action, ActionType, ActivityType
+from argus.simulation.agent import Action, ActionType, ActivityType, Goal
 from argus.simulation.context import StateDelta
 from argus.simulation.simulation import Simulation
+from argus.scheduling.everyday import (
+    DailyPlan, EVENT_PRESETS, FLEXIBLE, daily_options, relevant_event, remembered_plan, routine_key,
+)
 
 
 @dataclass(slots=True)
@@ -46,6 +49,7 @@ class AdaptiveScheduler:
         max_updates_per_tick: int = 2,
         routine_executor: LLMGateway | None = None,
         demo_social: bool = False,
+        decision_landmarks: tuple = (),
     ) -> None:
         if not 0.0 <= relevance_threshold <= 1.0:
             raise ValueError("relevance_threshold must be between 0 and 1")
@@ -65,6 +69,15 @@ class AdaptiveScheduler:
         self.scorer = RuleBasedRelevanceScorer()
         self.routine_executor = routine_executor
         self.demo_social = demo_social
+        self.decision_landmarks = decision_landmarks
+        if decision_landmarks and not callable(getattr(routine_executor, "execute_destination", None)):
+            raise ValueError("Everyday cognition requires a route-capable routine executor")
+        self._daily_plans: dict[str, DailyPlan] = {}
+        self._daily_slots: dict[str, tuple] = {}
+        self._daily_events: dict[str, set[str]] = {}
+        self.total_daily_requests = 0
+        self.total_daily_choices = 0
+        self.last_daily_choice = ""
         self.total_routine_steps = 0
         self.total_primary_requests = 0
         self.total_conversation_requests = 0
@@ -141,8 +154,30 @@ class AdaptiveScheduler:
         tick = self.simulation.current_tick
         nearby = tuple(item for item in context.nearby_agents
                        if item.distance <= 6.0 and not item.asleep)
+        context = replace(context, nearby_agents=nearby)
+        if not self.decision_landmarks:
+            context = replace(context, active_events=tuple(
+                event for event in context.active_events if event.is_participant or event.distance <= 25.0
+            ))
+        # The deterministic executor determines sleep and the default routine.
+        # Expired choices release their destination before calculating a new trip.
+        plan = self._daily_plans.get(agent.agent_id)
+        if plan is not None and tick >= plan.expires:
+            self._daily_plans.pop(agent.agent_id, None)
+            self._overrides.pop(agent.agent_id, None)
+            agent.travel_destination = None
+            context = replace(context, travel_destination=None)
+            plan = None
+        routine_delta = self.routine_executor.request_cognitive_update(context)
+        sleeping = routine_delta.activity == ActivityType.SLEEP
+        if sleeping and plan is not None:
+            self._daily_plans.pop(agent.agent_id, None)
+            plan = None
+        if plan is not None:
+            routine_delta = self.routine_executor.execute_destination(context, plan.goal, plan.activity)
         events = tuple(event for event in context.active_events
-                       if event.is_participant or event.distance <= 25.0)
+                       if (relevant_event(event, context, routine_delta) if self.decision_landmarks
+                           else event.is_participant or event.distance <= 25.0))
         context = replace(context, nearby_agents=nearby, active_events=events)
         score = self.scorer.score(context)
         social = frozenset(item.agent_id for item in nearby)
@@ -151,14 +186,53 @@ class AdaptiveScheduler:
         new_events = event_ids - self._seen_events.get(agent.agent_id, frozenset())
         interval = 120 if score.score < .25 else 60 if score.score < .5 else 20 if score.score < .75 else 5
         elapsed = tick - state.last_update_tick if state.last_update_tick >= 0 else 10000
-        routine_delta = self.routine_executor.request_cognitive_update(context)
-        sleeping = routine_delta.activity == ActivityType.SLEEP
         reasons = []
+        if self.decision_landmarks and not sleeping and context.current_routine:
+            slot = routine_key(context)
+            flexible = (context.current_routine.activity in FLEXIBLE
+                        or routine_delta.activity in FLEXIBLE)
+            seen = self._daily_events.setdefault(agent.agent_id, set())
+            seen.intersection_update(e.event_id for e in self.simulation.state.events.values()
+                                     if e.is_active(tick))
+            new_daily_events = [e for e in events if e.event_type in EVENT_PRESETS and e.event_id not in seen]
+            new_slot = flexible and self._daily_slots.get(agent.agent_id) != slot
+            if new_slot or new_daily_events:
+                if new_slot:
+                    reasons.append("meal_choice" if context.current_routine.activity == ActivityType.EAT
+                                   else "free_time_choice")
+                reasons.extend(e.event_type for e in new_daily_events)
+                options = daily_options(context, routine_delta, self.decision_landmarks)
+                if options:
+                    # Retrieve at most two episodes in the actual inference call.
+                    memories = MemoryRetriever(limit=2).retrieve(
+                        [m for m in agent.memories if m.kind in {"conversation", "daily_choice"}],
+                        current_tick=tick,
+                        query=" ".join([context.current_routine.description, *reasons,
+                                        *(o.label for o in options)]),
+                    )
+                    intention = remembered_plan(
+                        [m for m in agent.memories if 0 <= tick - m.tick <= 720], options
+                    ) if new_slot else None
+                    if intention is not None:
+                        memories = (*tuple(m for m in memories if m.summary != intention.summary)[-1:], intention)
+                        reasons.append("remembered_plan")
+                    elif memories:
+                        memories = tuple({m.summary: m for m in memories}.values())
+                        reasons.append("memory_context")
+                    until = tick // 720 * 720 + context.current_routine.end_tick
+                    context = replace(context, decision_options=options,
+                                      decision_reasons=tuple(reasons), decision_until_tick=until,
+                                      memories=memories)
+                    return True, score, reasons, context, routine_delta, interval
+            # Preset events are evaluated once per agent/event, rather than
+            # repeatedly polling a model for unchanged conditions.
+            new_events = {e.event_id for e in events if e.event_type not in EVENT_PRESETS
+                          and e.event_id in new_events}
         if new_events:
             reasons.append("relevant_new_event")
         if new_social:
             reasons.append("new_social_encounter")
-        if events and elapsed >= interval:
+        if any(not self.decision_landmarks or e.event_type not in EVENT_PRESETS for e in events) and elapsed >= interval:
             reasons.append("event_reassessment")
         if not sleeping and reasons and (new_events or elapsed >= interval or (self.demo_social and new_social)):
             return True, score, reasons, context, routine_delta, interval
@@ -179,7 +253,7 @@ class AdaptiveScheduler:
                      agent.current_action.action_type if agent.current_action else None,
                      override is not None and tick < override[0] and not sleeping)
         if self._timeline_states.get(agent.agent_id) != signature:
-            mode = 'Override' if signature[3] else 'Routine'
+            mode = 'Override' if signature[3] else 'Plan' if plan else 'Routine'
             action_name = signature[2].value if signature[2] else 'idle'
             agent.add_thought(tick, f'[{mode}] {agent.current_activity.value}: {agent.goal.description} ({action_name}).')
             self._timeline_states[agent.agent_id] = signature
@@ -193,8 +267,47 @@ class AdaptiveScheduler:
         elif social:
             reasons = ['encounter_already_evaluated']
         else:
-            reasons = ['routine_execution']
+            reasons = ['committed_choice'] if plan else ['routine_execution']
         return False, score, reasons, context, routine_delta, interval
+
+    def _finish_daily_choice(self, agent, context, delta, provider_used):
+        """Commit a validated choice for the current routine window."""
+        tick = self.simulation.current_tick
+        options = {o.option_id: o for o in context.decision_options}
+        if provider_used == "primary":
+            if delta.decision_option_id not in options or not delta.decision_reason.strip():
+                raise ValueError("Provider returned no valid everyday option/reason")
+            option = options[delta.decision_option_id]
+            reason = delta.decision_reason
+        else:
+            option = options.get("continue") or next(iter(options.values()))
+            reason = "Model unavailable; safe routine alternative."
+        goal = Goal(f"{agent.agent_id}-choice-{tick}", option.label, option.position,
+                    context.current_routine.importance)
+        self._overrides.pop(agent.agent_id, None)
+        expires = context.decision_until_tick
+        if option.label == "Attend the park fair":
+            fair_ends = [e.end_tick + 1 for e in self.simulation.state.events.values()
+                         if e.event_type == "community_fair" and e.is_active(tick)]
+            if fair_ends:
+                expires = min(expires, max(fair_ends))
+        self._daily_plans[agent.agent_id] = DailyPlan(goal, option.activity, expires)
+        self._daily_slots[agent.agent_id] = routine_key(context)
+        self._daily_events.setdefault(agent.agent_id, set()).update(
+            e.event_id for e in context.active_events if e.event_type in EVENT_PRESETS
+        )
+        if provider_used == "primary":
+            self.total_daily_choices += 1
+            self.simulation.add_memory(agent.agent_id, kind="daily_choice",
+                                       summary=f"Chose {option.label}: {reason}", importance=0.65)
+        until = (360 + expires * 2) % 1440
+        self.last_daily_choice = (f"{self._name(agent)}: {option.label} ({provider_used})")
+        agent.add_thought(tick, f"[{'LLM choice' if provider_used == 'primary' else 'Fallback choice'}] "
+                          f"{option.label} until {until//60:02d}:{until%60:02d}. {reason}")
+        print(f"[ARGUS DAILY CHOICE] agent={agent.agent_id} provider={provider_used} "
+              f"choice={option.option_id} until_tick={expires} reason={reason}", flush=True)
+        return self.routine_executor.execute_destination(
+            replace(context, travel_destination=None), goal, option.activity)
 
     @staticmethod
     def _name(agent) -> str:
@@ -247,7 +360,11 @@ class AdaptiveScheduler:
         updates = 0
         decisions: dict[str, dict[str, object]] = {}
 
-        for agent in self.simulation.agents.values():
+        # Previously queued agents get first access to the next inference slot.
+        # This keeps a new event from being starved by repeated social triggers.
+        ordered_agents = sorted(self.simulation.agents.values(),
+                                key=lambda a: self.last_decisions.get(a.agent_id, {}).get("decision") != "queued")
+        for agent in ordered_agents:
             if not agent.active:
                 continue
             context = self.simulation.build_agent_context(agent.agent_id)
@@ -266,6 +383,15 @@ class AdaptiveScheduler:
                 }
                 continue
             if updates >= self.max_updates_per_tick:
+                if context.decision_options:
+                    closed = {e.position for e in context.active_events if e.event_type == "market_closure"}
+                    destination = routine_delta.travel_destination or (
+                        routine_delta.goal.target_position if routine_delta.goal else None)
+                    if destination is not None and destination in closed:
+                        self.simulation.apply_state_delta(agent.agent_id, StateDelta(action=Action(ActionType.WAIT)))
+                    else:
+                        self.simulation.apply_state_delta(agent.agent_id, routine_delta)
+                    self.total_routine_steps += 1
                 decisions[agent.agent_id] = {
                     "decision": "queued", "score": round(score.score, 3),
                     "reasons": reasons,
@@ -273,8 +399,9 @@ class AdaptiveScheduler:
                 continue
 
             new_pairs = set()
+            everyday = bool(context.decision_options)
             if self.routine_executor is not None:
-                for other in context.nearby_agents:
+                for other in (() if everyday else context.nearby_agents):
                     pair = tuple(sorted((agent.agent_id, other.agent_id)))
                     if pair not in self._evaluated_pairs:
                         new_pairs.add(pair)
@@ -285,7 +412,15 @@ class AdaptiveScheduler:
             provider_used = "primary"
             primary_error = None
             try:
-                if self.demo_social and new_pairs:
+                if everyday:
+                    self.total_primary_requests += 1
+                    self.total_daily_requests += 1
+                    if context.memories:
+                        agent.add_thought(self.simulation.current_tick,
+                            "[Memory context] " + " | ".join(m.summary[:120] for m in context.memories))
+                    delta = self.gateway.request_cognitive_update(context)
+                    delta = self._finish_daily_choice(agent, context, delta, provider_used)
+                elif self.demo_social and new_pairs:
                     peer_id = next(key for key in sorted(new_pairs)[0] if key != agent.agent_id)
                     provider_used = "demo_policy"
                     delta = StateDelta(action=Action(ActionType.INTERACT, target_agent_id=peer_id))
@@ -299,7 +434,7 @@ class AdaptiveScheduler:
                     f"provider=primary error={primary_error}",
                     flush=True,
                 )
-                if self.fallback_gateway is None:
+                if self.fallback_gateway is None and not everyday:
                     for pair in sorted(new_pairs):
                         self._log_pair(pair, f"[Social decision] {self._name(agent)}: cognition failed; no conversation.")
                     decisions[agent.agent_id] = {
@@ -309,12 +444,15 @@ class AdaptiveScheduler:
                     continue
                 provider_used = "fallback"
                 self.total_fallbacks += 1
-                delta = routine_delta if self.routine_executor is not None else self.fallback_gateway.request_cognitive_update(context)
+                if everyday:
+                    delta = self._finish_daily_choice(agent, context, StateDelta(), provider_used)
+                else:
+                    delta = routine_delta if self.routine_executor is not None else self.fallback_gateway.request_cognitive_update(context)
 
             if self.routine_executor is not None:
                 self._seen_social[agent.agent_id] = frozenset(item.agent_id for item in context.nearby_agents)
                 self._seen_events[agent.agent_id] = frozenset(event.event_id for event in context.active_events)
-                if provider_used in {"primary", "demo_policy"} and delta.action is not None:
+                if not everyday and provider_used in {"primary", "demo_policy"} and delta.action is not None:
                     action = delta.action
                     if action.action_type == ActionType.MOVE:
                         delta = replace(delta, travel_destination=action.target_position)
@@ -457,7 +595,7 @@ class AdaptiveScheduler:
             }
 
             action = agent.current_action
-            if action is not None:
+            if action is not None and not everyday:
                 if action.action_type == ActionType.MOVE:
                     summary = f"{agent.profile.name if agent.profile else agent.agent_id} continues toward {agent.goal.description.lower()}."
                 elif action.action_type == ActionType.INTERACT:

@@ -37,6 +37,15 @@ class EventObservation:
 
 
 @dataclass(frozen=True, slots=True)
+class DecisionOption:
+    """An executable, named destination offered to the model."""
+    option_id: str
+    label: str
+    position: Vector2
+    activity: ActivityType
+
+
+@dataclass(frozen=True, slots=True)
 class AgentContext:
     """Read-only information supplied to an agent's cognitive process."""
 
@@ -60,6 +69,9 @@ class AgentContext:
     nearby_agents: tuple[AgentObservation, ...] = ()
     active_events: tuple[EventObservation, ...] = ()
     social_connections: tuple[str, ...] = ()
+    decision_options: tuple[DecisionOption, ...] = ()
+    decision_reasons: tuple[str, ...] = ()
+    decision_until_tick: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,3 +83,5 @@ class StateDelta:
     goal: Goal | None = None
     activity: ActivityType | None = None
     travel_destination: Vector2 | None = None
+    decision_option_id: str | None = None
+    decision_reason: str = ""

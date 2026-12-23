@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 from argus.llm.demo import ScenarioLLMProvider
 from argus.scheduling.adaptive import AdaptiveScheduler
+from argus.scheduling.everyday import EVENT_PRESETS, make_village_event
 from argus.simulation.agent import ActionType
 from argus.simulation.scenario import BaselineScenario, create_interaction_scenario
 from argus.llm.conversation_llm import OllamaConversationProvider
@@ -207,6 +208,16 @@ class SimulationViewer:
         self.day_label = self._label(card, "", 10, MUTED)
         self.day_label.pack(fill=tk.X)
 
+        # Manual scenario controls: inject actual world events, not model answers.
+        card = self._card(body, "Village events")
+        row = tk.Frame(card, bg=CARD)
+        row.pack(fill=tk.X)
+        for event_type, (label, _, _) in EVENT_PRESETS.items():
+            self._button(row, label, lambda key=event_type: self._inject_event(key)).pack(
+                side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+        self.event_status = self._label(card, "No active events", 9, MUTED, wraplength=self._px(370))
+        self.event_status.pack(fill=tk.X, pady=(self._px(6), 0))
+
         # Selected resident
         card = self._card(body)
         chips = tk.Frame(card, bg=CARD)
@@ -362,8 +373,24 @@ class SimulationViewer:
             routine_executor=ScenarioLLMProvider(route_points, roads=scenario.roads, allow_social=False),
             max_updates_per_tick=1,
             demo_social=True,  # Demo policy: initiate every eligible encounter.
+            decision_landmarks=scenario.landmarks,
             conversation_provider=self.conversation_provider,
         )
+
+    def _inject_event(self, event_type: str) -> None:
+        """Only mutate the world when the synchronous inference step is idle."""
+        if self._step_in_progress:
+            self.event_status.config(text="Wait for the current decision, then try again.")
+            return
+        tick = self.simulation.current_tick
+        if any(e.event_type == event_type and e.is_active(tick)
+               for e in self.simulation.state.events.values()):
+            self.event_status.config(text="That event is already active.")
+            return
+        event = make_village_event(event_type, tick, self.scenario.landmarks)
+        self.simulation.state.events[event.event_id] = event
+        print(f"[ARGUS WORLD EVENT] {event.event_type} start={event.start_tick} end={event.end_tick}", flush=True)
+        self._draw()
 
     def _build_conversation_provider(self):
         if self._provider_mode == "Cloud API":
@@ -664,8 +691,13 @@ class SimulationViewer:
                         *self._screen(road.start.x, road.start.y),
                         *self._screen(road.end.x, road.end.y),
                         fill="#c93a3a", width=self._px(6), dash=(10, 6))
-            self._tag(x, y - self._px(26), event.event_type.replace("_", " ").capitalize(),
-                      fill="#c93a3a", color="#ffffff")
+            if event.event_type == "rain":
+                x, y = self._screen(self.simulation.world.width / 2, 4)
+            else:
+                y -= self._px(26)
+            label = EVENT_PRESETS.get(event.event_type, (event.event_type.replace("_", " ").capitalize(),))[0]
+            self._tag(x, y, label, fill="#2f6fdb" if event.event_type == "rain" else "#a05a16",
+                      color="#ffffff")
 
         positions = self._agent_draw_positions()
         # Only show a link for a conversation that was actually recorded.
@@ -719,12 +751,16 @@ class SimulationViewer:
     def _draw_overview(self) -> None:
         tick = self.simulation.current_tick
         scheduler = self.scheduler
+        active_events = [f"{EVENT_PRESETS.get(e.event_type, (e.event_type,))[0]} "
+                         f"({(e.end_tick - tick + 1) * 2} min left)"
+                         for e in self.simulation.state.events.values() if e.is_active(tick)]
+        self.event_status.config(text=" · ".join(active_events) or "No active events")
         self.clock_label.config(text=self._time_of_day())
         self.day_label.config(text=(
             f"Day {tick // 720 + 1}, tick {tick}, "
             f"{self.simulation.simulation_time:.0f} s simulated"))
         running = self.running and not self.paused
-        self.state_pill.config(text="Running" if running else "Paused",
+        self.state_pill.config(text="Thinking" if self._step_in_progress else "Running" if running else "Paused",
                                bg=ACCENT if running else MUTED)
         for key, value in (("updates", scheduler.total_cognitive_updates),
                            ("deferred", scheduler.total_deferred),
@@ -738,7 +774,11 @@ class SimulationViewer:
                 f"{scheduler.total_primary_requests} decision requests, "
                 f"{scheduler.total_routine_steps} routine steps, "
                 f"{scheduler.total_conversation_requests} conversation requests"
+                f"\nEveryday reasoning: {scheduler.total_daily_choices} choices / "
+                f"{scheduler.total_daily_requests} requests"
                 f"\nSocial initiation: {'demo policy (100% eligible encounters)' if scheduler.demo_social else 'LLM decision'}")
+        if scheduler.last_daily_choice:
+            text += f"\nLast daily choice: {scheduler.last_daily_choice}"
         debug = getattr(scheduler, "last_conversation_debug", {})
         if debug:
             text += (f"\nLast conversation: {debug.get('status', 'unknown')} "
@@ -824,7 +864,7 @@ class SimulationViewer:
             ("Position", f"({agent.position.x:.1f}, {agent.position.y:.1f}), velocity "
                          f"({agent.velocity.x:.1f}, {agent.velocity.y:.1f})"),
             ("Social", f"{len(agent.social_connections)} connections, {nearby} nearby"),
-            ("Scheduling", f"Every {decision.get('interval', 120)} ticks. Last update: "
+            ("Scheduling", f"Cooldown: {decision.get('interval', 120)} ticks; urgent triggers bypass. Last: "
                            f"{last if last >= 0 else 'none yet'}. "
                            f"Next: {decision.get('next_due_tick', 'n/a')}"),
             ("Provider", str(decision.get("provider", "routine / none"))),
@@ -869,9 +909,9 @@ class SimulationViewer:
         for line in lines:
             tag = ("fallback" if "fallback" in line.lower()
                    else "social" if any(m in line for m in (
-                       "[Encounter]", "[Interaction]", "[Social decision]", "[LLM conversation]", "[Memory recall]"))
+                       "[Encounter]", "[Interaction]", "[Social decision]", "[LLM conversation]", "[Memory recall]", "[Memory context]"))
                    else "scheduler" if "[Scheduler]" in line
-                   else "decision" if "[PRIMARY" in line or "[Override]" in line
+                   else "decision" if any(m in line for m in ("[PRIMARY", "[Override]", "[LLM choice]", "[Plan]"))
                    else "routine")
             self.thoughts_box.insert(tk.END, line + "\n", tag)
         self.thoughts_box.config(state=tk.DISABLED)
@@ -881,6 +921,7 @@ class SimulationViewer:
         if self._step_in_progress:
             return
         self._step_in_progress = True
+        self.state_pill.config(text="Stepping", bg=VIOLET)
         from time import perf_counter
         started = perf_counter()
 

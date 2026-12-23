@@ -464,7 +464,8 @@ class Simulation:
         """Estimate local traffic pressure for a moving agent."""
         agent = self.state.agents[agent_id]
         if agent.transport_mode.value != "car":
-            return 1.0
+            return 0.75 if any(e.event_type == "rain" and e.is_active(self.current_tick)
+                               for e in self.state.events.values()) else 1.0
 
         congestion = 0
         for other in self.state.agents.values():
