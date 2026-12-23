@@ -62,6 +62,10 @@ class AdaptiveScheduler:
         self.scorer = RuleBasedRelevanceScorer()
         self.routine_executor = routine_executor
         self.total_routine_steps = 0
+        self.total_primary_requests = 0
+        self.total_conversation_requests = 0
+        self._evaluated_pairs: set[tuple[str, str]] = set()
+        self._timeline_states: dict[str, tuple] = {}
         self._overrides: dict[str, tuple[int, object]] = {}
         self._seen_social: dict[str, frozenset[str]] = {}
         self._seen_events: dict[str, frozenset[str]] = {}
@@ -135,7 +139,7 @@ class AdaptiveScheduler:
         score = self.scorer.score(context)
         social = frozenset(item.agent_id for item in nearby)
         event_ids = frozenset(event.event_id for event in events)
-        new_social = social - self._seen_social.get(agent.agent_id, frozenset())
+        new_social = {other for other in social if tuple(sorted((agent.agent_id, other))) not in self._evaluated_pairs}
         new_events = event_ids - self._seen_events.get(agent.agent_id, frozenset())
         interval = 120 if score.score < .25 else 60 if score.score < .5 else 20 if score.score < .75 else 5
         elapsed = tick - state.last_update_tick if state.last_update_tick >= 0 else 10000
@@ -163,14 +167,36 @@ class AdaptiveScheduler:
         else:
             self._overrides.pop(agent.agent_id, None)
             self.simulation.apply_state_delta(agent.agent_id, routine_delta)
+        signature = (agent.current_activity, agent.goal.description,
+                     agent.current_action.action_type if agent.current_action else None,
+                     override is not None and tick < override[0] and not sleeping)
+        if self._timeline_states.get(agent.agent_id) != signature:
+            mode = 'Override' if signature[3] else 'Routine'
+            action_name = signature[2].value if signature[2] else 'idle'
+            agent.add_thought(tick, f'[{mode}] {agent.current_activity.value}: {agent.goal.description} ({action_name}).')
+            self._timeline_states[agent.agent_id] = signature
         self.total_routine_steps += 1
         self._seen_social[agent.agent_id] = social
         self._seen_events[agent.agent_id] = event_ids
+        if sleeping:
+            reasons = ['sleeping']
+        elif reasons:
+            reasons = ['cooldown'] + reasons
+        elif social:
+            reasons = ['encounter_already_evaluated']
+        else:
+            reasons = ['routine_execution']
         return False, score, reasons, context, routine_delta, interval
 
     def step(self) -> int:
         """Evaluate all active agents, update selected agents, then advance time."""
         self.simulation.refresh_interaction_encounters()
+        self._evaluated_pairs = {
+            pair for pair in self._evaluated_pairs
+            if all(key in self.simulation.agents for key in pair)
+            and (self.simulation.agents[pair[0]].position.x - self.simulation.agents[pair[1]].position.x)**2
+                + (self.simulation.agents[pair[0]].position.y - self.simulation.agents[pair[1]].position.y)**2 <= 64
+        }
         updates = 0
         decisions: dict[str, dict[str, object]] = {}
 
@@ -188,7 +214,8 @@ class AdaptiveScheduler:
                 self.total_deferred += 1
                 decisions[agent.agent_id] = {
                     "decision": "deferred", "score": round(score.score, 3),
-                    "reasons": reasons, "next_due_tick": state.last_update_tick + interval,
+                    "reasons": reasons, "next_due_tick": max(self.simulation.current_tick, state.last_update_tick + interval),
+                    "interval": interval, "last_update_tick": state.last_update_tick,
                 }
                 continue
             if updates >= self.max_updates_per_tick:
@@ -198,9 +225,14 @@ class AdaptiveScheduler:
                 }
                 continue
 
+            if self.routine_executor is not None:
+                for other in context.nearby_agents:
+                    self._evaluated_pairs.add(tuple(sorted((agent.agent_id, other.agent_id))))
+                agent.add_thought(self.simulation.current_tick, f"[Scheduler] Cognition requested: {", ".join(reasons)}; relevance={score.score:.2f}.")
             provider_used = "primary"
             primary_error = None
             try:
+                self.total_primary_requests += 1
                 delta = self.gateway.request_cognitive_update(context)
             except Exception as exc:
                 primary_error = f"{type(exc).__name__}: {exc}"
@@ -254,6 +286,7 @@ class AdaptiveScheduler:
                                 memory.summary for memory in agent.memories
                                 if memory.kind == "conversation"
                             )[-4:]
+                            self.total_conversation_requests += 1
                             conversation = self.conversation_provider.generate(
                                 agent, target, recent_topics=recent
                             )
@@ -280,10 +313,12 @@ class AdaptiveScheduler:
                             summary=f"Talked with {agent.agent_id} about {conversation.topic}: {conversation.summary}",
                             importance=0.8, related_agent_ids=(agent.agent_id,),
                         )
-                        agent.add_thought(self.simulation.current_tick, conversation.summary)
-                        target.add_thought(self.simulation.current_tick, conversation.summary)
+                        agent.add_thought(self.simulation.current_tick, f'[LLM conversation] {conversation.topic}: {conversation.summary}')
+                        target.add_thought(self.simulation.current_tick, f'[LLM conversation] {conversation.topic}: {conversation.summary}')
                     else:
                         self.simulation.record_conversation(agent.agent_id, target_id)
+                        agent.add_thought(self.simulation.current_tick, '[Fallback] Deterministic conversation recorded.')
+                        target.add_thought(self.simulation.current_tick, '[Fallback] Deterministic conversation recorded.')
             state.last_update_tick = self.simulation.current_tick
             state.last_activity = agent.current_activity
             routine = context.current_routine
@@ -301,6 +336,8 @@ class AdaptiveScheduler:
                 "decision": "updated", "score": round(score.score, 3),
                 "reasons": reasons, "provider": provider_used,
                 "primary_error": primary_error,
+                "interval": interval, "last_update_tick": state.last_update_tick,
+                "next_due_tick": state.last_update_tick + interval,
             }
 
             action = agent.current_action
@@ -311,7 +348,8 @@ class AdaptiveScheduler:
                     summary = f"{agent.profile.name if agent.profile else agent.agent_id} chooses to interact."
                 else:
                     summary = f"{agent.profile.name if agent.profile else agent.agent_id} spends time on {agent.current_activity.value}."
-                agent.add_thought(self.simulation.current_tick, summary)
+                agent.add_thought(self.simulation.current_tick, f'[{provider_used.upper()} decision] {summary}')
+                self._timeline_states.pop(agent.agent_id, None)
 
         self.last_decisions = decisions
         self.simulation.tick()
