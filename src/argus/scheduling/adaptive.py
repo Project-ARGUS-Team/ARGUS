@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from argus.llm.gateway import LLMGateway
 from argus.llm.conversation_llm import ConversationCognitionProvider
@@ -42,6 +42,7 @@ class AdaptiveScheduler:
         fallback_gateway: LLMGateway | None = None,
         conversation_provider: ConversationCognitionProvider | None = None,
         max_updates_per_tick: int = 2,
+        routine_executor: LLMGateway | None = None,
     ) -> None:
         if not 0.0 <= relevance_threshold <= 1.0:
             raise ValueError("relevance_threshold must be between 0 and 1")
@@ -59,6 +60,11 @@ class AdaptiveScheduler:
         self.min_update_interval = min_update_interval
         self.max_updates_per_tick = max_updates_per_tick
         self.scorer = RuleBasedRelevanceScorer()
+        self.routine_executor = routine_executor
+        self.total_routine_steps = 0
+        self._overrides: dict[str, tuple[int, object]] = {}
+        self._seen_social: dict[str, frozenset[str]] = {}
+        self._seen_events: dict[str, frozenset[str]] = {}
         self._states: dict[str, AgentScheduleState] = {}
         self.total_cognitive_updates = 0
         self.total_deferred = 0
@@ -118,6 +124,50 @@ class AdaptiveScheduler:
         )
         return bool(urgent or due_to_relevance or "maximum_interval" in reasons), score, reasons
 
+    def _hybrid_decision(self, agent, context, state):
+        """Cheap routine execution plus selective, synchronous inference."""
+        tick = self.simulation.current_tick
+        nearby = tuple(item for item in context.nearby_agents
+                       if item.distance <= 6.0 and not item.asleep)
+        events = tuple(event for event in context.active_events
+                       if event.is_participant or event.distance <= 25.0)
+        context = replace(context, nearby_agents=nearby, active_events=events)
+        score = self.scorer.score(context)
+        social = frozenset(item.agent_id for item in nearby)
+        event_ids = frozenset(event.event_id for event in events)
+        new_social = social - self._seen_social.get(agent.agent_id, frozenset())
+        new_events = event_ids - self._seen_events.get(agent.agent_id, frozenset())
+        interval = 120 if score.score < .25 else 60 if score.score < .5 else 20 if score.score < .75 else 5
+        elapsed = tick - state.last_update_tick if state.last_update_tick >= 0 else 10000
+        routine_delta = self.routine_executor.request_cognitive_update(context)
+        sleeping = routine_delta.activity == ActivityType.SLEEP
+        reasons = []
+        if new_events:
+            reasons.append("relevant_new_event")
+        if new_social:
+            reasons.append("new_social_encounter")
+        if events and elapsed >= interval:
+            reasons.append("event_reassessment")
+        if not sleeping and reasons and (new_events or elapsed >= interval):
+            return True, score, reasons, context, routine_delta, interval
+        override = self._overrides.get(agent.agent_id)
+        if override is not None and tick < override[0] and not sleeping:
+            action = override[1]
+            if action.action_type == ActionType.MOVE:
+                target = action.target_position
+                if target is not None and (agent.position.x-target.x)**2 + (agent.position.y-target.y)**2 <= 16:
+                    action = replace(action, action_type=ActionType.WAIT)
+            self.simulation.apply_state_delta(agent.agent_id, replace(routine_delta,
+                goal=None, activity=None, action=action,
+                travel_destination=action.target_position if action.action_type == ActionType.MOVE else None))
+        else:
+            self._overrides.pop(agent.agent_id, None)
+            self.simulation.apply_state_delta(agent.agent_id, routine_delta)
+        self.total_routine_steps += 1
+        self._seen_social[agent.agent_id] = social
+        self._seen_events[agent.agent_id] = event_ids
+        return False, score, reasons, context, routine_delta, interval
+
     def step(self) -> int:
         """Evaluate all active agents, update selected agents, then advance time."""
         self.simulation.refresh_interaction_encounters()
@@ -129,12 +179,16 @@ class AdaptiveScheduler:
                 continue
             context = self.simulation.build_agent_context(agent.agent_id)
             state = self._states.setdefault(agent.agent_id, AgentScheduleState())
-            should_update, score, reasons = self._should_update(agent, context, state)
+            if self.routine_executor is not None:
+                should_update, score, reasons, context, routine_delta, interval = self._hybrid_decision(agent, context, state)
+            else:
+                should_update, score, reasons = self._should_update(agent, context, state)
+                interval = self.max_update_interval
             if not should_update:
                 self.total_deferred += 1
                 decisions[agent.agent_id] = {
                     "decision": "deferred", "score": round(score.score, 3),
-                    "reasons": [], "next_due_tick": state.last_update_tick + self.max_update_interval,
+                    "reasons": reasons, "next_due_tick": state.last_update_tick + interval,
                 }
                 continue
             if updates >= self.max_updates_per_tick:
@@ -163,8 +217,19 @@ class AdaptiveScheduler:
                     continue
                 provider_used = "fallback"
                 self.total_fallbacks += 1
-                delta = self.fallback_gateway.request_cognitive_update(context)
+                delta = routine_delta if self.routine_executor is not None else self.fallback_gateway.request_cognitive_update(context)
 
+            if self.routine_executor is not None:
+                self._seen_social[agent.agent_id] = frozenset(item.agent_id for item in context.nearby_agents)
+                self._seen_events[agent.agent_id] = frozenset(event.event_id for event in context.active_events)
+                if provider_used == "primary" and delta.action is not None:
+                    action = delta.action
+                    if action.action_type == ActionType.MOVE:
+                        delta = replace(delta, travel_destination=action.target_position)
+                    if action.action_type in {ActionType.MOVE, ActionType.WAIT}:
+                        self._overrides[agent.agent_id] = (self.simulation.current_tick + 15, action)
+                    elif action.action_type == ActionType.INTERACT:
+                        self._overrides[agent.agent_id] = (self.simulation.current_tick + 3, replace(action, action_type=ActionType.WAIT))
             previous_action = agent.current_action
             self.simulation.apply_state_delta(agent.agent_id, delta)
             current_action = agent.current_action

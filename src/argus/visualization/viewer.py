@@ -294,8 +294,7 @@ class SimulationViewer:
         self.scenario = scenario
         self.simulation = scenario.simulation
         route_points = tuple(landmark.position for landmark in scenario.landmarks)
-        # The deterministic scenario provider remains the safe fallback;
-        # actual routine decisions now use the selected inference backend.
+        # Routine execution is cheap; selected situations use the inference backend.
         self.fallback_gateway = ScenarioLLMProvider(route_points, roads=scenario.roads)
         self.gateway = self._build_routine_provider()
         self.ollama_provider = OllamaConversationProvider(model=selected_model)
@@ -304,6 +303,8 @@ class SimulationViewer:
             self.simulation,
             self.gateway,
             fallback_gateway=self.fallback_gateway,
+            routine_executor=ScenarioLLMProvider(route_points, roads=scenario.roads, allow_social=False),
+            max_updates_per_tick=1,
             conversation_provider=self.conversation_provider,
         )
 
@@ -749,6 +750,7 @@ class SimulationViewer:
                 f"Agents {len(self.simulation.agents)}\n"
                 f"Cognitive updates {self.scheduler.total_cognitive_updates}\n"
                 f"Deferred decisions {self.scheduler.total_deferred}\n"
+                f"Routine steps {self.scheduler.total_routine_steps}\n"
                 f"Fallback updates {self.scheduler.total_fallbacks}"
                 f"{debug_line}"
             )

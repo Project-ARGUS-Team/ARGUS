@@ -27,6 +27,7 @@ class ScenarioLLMProvider:
         arrival_radius: float = 4.0,
         social_radius: float = 6.0,
         roads: tuple[RoadSegment, ...] = (),
+        allow_social: bool = True,
     ) -> None:
         if cycle_ticks <= 0:
             raise ValueError("cycle_ticks must be positive")
@@ -43,6 +44,7 @@ class ScenarioLLMProvider:
         self.arrival_radius = arrival_radius
         self.social_radius = social_radius
         self.roads = roads
+        self.allow_social = allow_social
         self.call_count = 0
         # Per-agent committed road routes. A route is recomputed only when
         # the destination/road constraints change or the current route ends.
@@ -366,7 +368,7 @@ class ScenarioLLMProvider:
                 ),
             )
 
-        interaction = self._nearby_interaction(context)
+        interaction = self._nearby_interaction(context) if self.allow_social else None
         if interaction is not None:
             return interaction
 
@@ -519,7 +521,7 @@ class ScenarioLLMProvider:
             return StateDelta(
                 goal=goal,
                 activity=activity,
-                travel_destination=routine.target_position,
+                travel_destination=routine_target,
                 action=Action(
                     action_type=ActionType.MOVE,
                     target_position=target,
