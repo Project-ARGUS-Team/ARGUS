@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from argus.llm.gateway import LLMGateway
+from argus.llm.memory_retrieval import MemoryRetriever
 from argus.llm.conversation_llm import ConversationCognitionProvider
 from argus.scheduling.relevance import RuleBasedRelevanceScorer
 from argus.simulation.agent import ActionType, ActivityType
@@ -354,10 +355,22 @@ class AdaptiveScheduler:
                     self.last_conversation_debug = {}
                     if self.conversation_provider is not None:
                         try:
-                            recent = tuple(
-                                memory.summary for memory in agent.memories
-                                if memory.kind == "conversation"
-                            )[-4:]
+                            shared = [m for m in agent.memories
+                                      if m.kind == "conversation" and target_id in m.related_agent_ids]
+                            latest = max(shared, key=lambda m: m.tick, default=None)
+                            older = MemoryRetriever(limit=1).retrieve(
+                                [m for m in shared if m != latest],
+                                current_tick=self.simulation.current_tick,
+                                query=agent.goal.description + " " + target.goal.description,
+                                related_agent_ids=(target_id,),
+                            )
+                            selected = (*older, *((latest,) if latest else ()))
+                            recent = tuple(" ".join(m.summary.split()[:30])[:160] for m in selected)
+                            for memory in selected:
+                                minutes = (360 + memory.tick * 2) % 1440
+                                self._log_pair(tuple(sorted((agent.agent_id, target_id))),
+                                    f"[Memory retrieval] {speaker_name} recalled D{memory.tick // 720 + 1} "
+                                    f"{minutes // 60:02d}:{minutes % 60:02d}: {memory.summary[:160]}")
                             self.total_conversation_requests += 1
                             conversation = self.conversation_provider.generate(
                                 agent, target, recent_topics=recent
@@ -406,6 +419,8 @@ class AdaptiveScheduler:
                         else:
                             self._log_pair(pair, "[Interaction] No new conversation was recorded (duplicate).")
                     if conversation is not None or fallback_conversation is not None:
+                        pair = tuple(sorted((agent.agent_id, target_id)))
+                        self._log_pair(pair, "[Memory stored] Conversation recorded in both agents' memories.")
                         self.total_conversations += 1
                         self.recent_conversations[pair] = self.simulation.current_tick + 4
                 elif target is not None:
