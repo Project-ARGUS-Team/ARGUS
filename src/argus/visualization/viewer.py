@@ -832,10 +832,28 @@ class SimulationViewer:
             self.detail_fields[name].config(text=value)
 
         lines = []
+        conversation_ticks = {
+            thought.tick for thought in agent.thoughts
+            if thought.summary.startswith(("[LLM conversation]", "[Fallback conversation]"))
+        }
         for thought in reversed(agent.thoughts):
+            summary = thought.summary
+            if thought.tick in conversation_ticks:
+                if summary.startswith(("[Encounter]", "[Memory stored]",
+                                       "[DEMO_POLICY decision]")):
+                    continue
+                if summary.startswith("[Interaction] Started conversation"):
+                    continue
+                if summary.startswith("[Social decision]") and (
+                    "initiated a conversation" in summary or "chose to interact" in summary
+                ):
+                    continue
+                if summary.startswith("[PRIMARY decision]") and summary.endswith("chooses to interact."):
+                    continue
+            summary = summary.replace("[Memory retrieval]", "[Memory recall]", 1)
             minutes = (6 * 60 + (thought.tick % 720) * 2) % (24 * 60)
             lines.append(f"D{thought.tick // 720 + 1} {minutes // 60:02d}:{minutes % 60:02d}  "
-                         f"{thought.summary}")
+                         f"{summary}")
         self._set_thoughts(lines or ["No decisions recorded yet."])
 
     def _set_thoughts(self, lines: list[str]) -> None:
@@ -851,7 +869,7 @@ class SimulationViewer:
         for line in lines:
             tag = ("fallback" if "fallback" in line.lower()
                    else "social" if any(m in line for m in (
-                       "[Encounter]", "[Interaction]", "[Social decision]", "[LLM conversation]"))
+                       "[Encounter]", "[Interaction]", "[Social decision]", "[LLM conversation]", "[Memory recall]"))
                    else "scheduler" if "[Scheduler]" in line
                    else "decision" if "[PRIMARY" in line or "[Override]" in line
                    else "routine")
