@@ -7,6 +7,7 @@ import math
 import os
 import threading
 import tkinter as tk
+from tkinter import ttk
 from urllib import request
 from pathlib import Path
 
@@ -41,6 +42,20 @@ class SimulationViewer:
         self.root = tk.Tk()
         self.root.title("ARGUS — Adaptive Daily Cognition")
         self.root.minsize(900, 600)
+        self.root.configure(bg="#0b1220")
+        for pattern, value in (
+            ("*Background", "#111827"), ("*Foreground", "#e2e8f0"),
+            ("*activeBackground", "#334155"), ("*activeForeground", "#ffffff"),
+            ("*selectBackground", "#2563eb"), ("*insertBackground", "#e2e8f0"),
+            ("*highlightBackground", "#334155"), ("*Button.relief", "flat"),
+            ("*Button.padY", 6), ("*Font", "Segoe UI 10"),
+        ):
+            self.root.option_add(pattern, value)
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure("TNotebook", background="#0b1220", borderwidth=0)
+        style.configure("TNotebook.Tab", background="#1e293b", foreground="#94a3b8", padding=(9, 8))
+        style.map("TNotebook.Tab", background=[("selected", "#334155")], foreground=[("selected", "#ffffff")])
 
         main = tk.PanedWindow(
             self.root,
@@ -64,57 +79,25 @@ class SimulationViewer:
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.canvas.bind("<Button-1>", self._on_canvas_click)
 
-        inspector = tk.Frame(main, width=340)
+        inspector = tk.Frame(main, width=390)
         inspector.pack_propagate(False)
         main.add(map_frame, stretch="always", minsize=500)
         main.add(inspector, minsize=280)
 
-        inspector_canvas = tk.Canvas(
-            inspector,
-            highlightthickness=0,
-            borderwidth=0,
-        )
-        inspector_scroll = tk.Scrollbar(
-            inspector,
-            orient=tk.VERTICAL,
-            command=inspector_canvas.yview,
-        )
-        inspector_content = tk.Frame(
-            inspector_canvas,
-            padx=12,
-            pady=12,
-        )
-        inspector_window = inspector_canvas.create_window(
-            (0, 0),
-            window=inspector_content,
-            anchor=tk.NW,
-        )
-
-        inspector_canvas.configure(yscrollcommand=inspector_scroll.set)
-        inspector_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        inspector_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-
-        def update_inspector_scrollregion(_event=None) -> None:
-            inspector_canvas.configure(
-                scrollregion=inspector_canvas.bbox("all")
-            )
-
-        def resize_inspector_content(event) -> None:
-            inspector_canvas.itemconfigure(
-                inspector_window,
-                width=event.width,
-            )
-
-        inspector_content.bind("<Configure>", update_inspector_scrollregion)
-        inspector_canvas.bind("<Configure>", resize_inspector_content)
-
-        def scroll_inspector(event) -> None:
-            inspector_canvas.yview_scroll(
-                int(-event.delta / 120),
-                "units",
-            )
-
-        inspector_canvas.bind("<MouseWheel>", scroll_inspector)
+        tk.Label(inspector, text="ARGUS  /  LIVE SIMULATION", fg="#93c5fd",
+                 font=("Segoe UI", 12, "bold"), padx=12, pady=12).pack(anchor=tk.W)
+        controls = tk.Frame(inspector, padx=10, pady=6)
+        controls.pack(side=tk.BOTTOM, fill=tk.X)
+        notebook = ttk.Notebook(inspector)
+        notebook.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+        simulation_tab = tk.Frame(notebook, padx=12, pady=12)
+        agent_tab = tk.Frame(notebook, padx=12, pady=12)
+        timeline_tab = tk.Frame(notebook, padx=12, pady=12)
+        settings_tab = tk.Frame(notebook, padx=12, pady=12)
+        for tab, name in ((simulation_tab, "Overview"), (agent_tab, "Agent"),
+                          (timeline_tab, "Timeline"), (settings_tab, "Settings")):
+            notebook.add(tab, text=name)
+        inspector_content = agent_tab
 
         tk.Label(
             inspector_content,
@@ -131,9 +114,10 @@ class SimulationViewer:
         )
         self.agent_info.pack(fill=tk.X, pady=(10, 12))
 
+        inspector_content = timeline_tab
         tk.Label(
             inspector_content,
-            text="TIMELINE",
+            text="AGENT ACTIVITY LOG",
             font=("TkDefaultFont", 10, "bold"),
         ).pack(anchor=tk.W)
 
@@ -147,8 +131,10 @@ class SimulationViewer:
             state=tk.DISABLED,
             relief=tk.FLAT,
             borderwidth=0,
-            padx=2,
-            pady=2,
+            padx=10,
+            pady=8,
+            background="#0b1220",
+            foreground="#cbd5e1",
         )
         thoughts_scroll = tk.Scrollbar(
             thoughts_frame,
@@ -159,9 +145,10 @@ class SimulationViewer:
         self.thoughts_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         thoughts_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
+        inspector_content = simulation_tab
         tk.Label(
             inspector_content,
-            text="SIMULATION",
+            text="SIMULATION OVERVIEW",
             font=("TkDefaultFont", 10, "bold"),
         ).pack(anchor=tk.W)
 
@@ -174,6 +161,7 @@ class SimulationViewer:
         )
         self.status.pack(fill=tk.X, pady=(8, 12))
 
+        inspector_content = settings_tab
         tk.Label(
             inspector_content,
             text="COGNITION PROVIDER",
@@ -255,8 +243,6 @@ class SimulationViewer:
         self.speed_scale.set(self.speed)
         self.speed_scale.pack(fill=tk.X)
 
-        controls = tk.Frame(inspector_content)
-        controls.pack(fill=tk.X, pady=(8, 12))
         tk.Button(controls, text="Play", command=self.play).pack(
             side=tk.LEFT, fill=tk.X, expand=True
         )
@@ -615,10 +601,17 @@ class SimulationViewer:
         """Replace the wrapped thought history without allowing edits."""
         self.thoughts_box.config(state=tk.NORMAL)
         self.thoughts_box.delete("1.0", tk.END)
-        self.thoughts_box.insert(
-            "1.0",
-            "\n".join(f"• {line}" for line in lines),
-        )
+        for tag, color in (("routine", "#94a3b8"), ("social", "#c4b5fd"),
+                           ("scheduler", "#60a5fa"), ("decision", "#86efac"),
+                           ("fallback", "#fbbf24")):
+            self.thoughts_box.tag_configure(tag, foreground=color, spacing3=8)
+        for line in lines:
+            tag = ("social" if any(marker in line for marker in ("[Encounter]", "[Interaction]", "[Social decision]", "[LLM conversation]"))
+                   else "scheduler" if "[Scheduler]" in line
+                   else "fallback" if "fallback" in line.lower()
+                   else "decision" if "[PRIMARY" in line or "[Override]" in line
+                   else "routine")
+            self.thoughts_box.insert(tk.END, line + "\n", tag)
         self.thoughts_box.config(state=tk.DISABLED)
 
     def _time_of_day(self) -> str:
@@ -767,14 +760,14 @@ class SimulationViewer:
 
         self.status.config(
             text=(
-                f"Tick {current_tick}\n"
-                f"Time of day {self._time_of_day()}\n"
+                f"DAY {current_tick // 720 + 1}   ·   {self._time_of_day()}\n"
+                f"Tick {current_tick}\n\nCOGNITIVE ALLOCATION\n"
                 f"Simulation {self.simulation.simulation_time:.0f}s\n"
                 f"Agents {len(self.simulation.agents)}\n"
                 f"Cognitive updates {self.scheduler.total_cognitive_updates}\n"
                 f"Decision requests {self.scheduler.total_primary_requests}\n"
                 f"Conversation requests {self.scheduler.total_conversation_requests}\n"
-                f"Ring: green/yellow/orange/red = relevance; purple = update\n"
+                f"\nMAP LEGEND\nGreen / yellow / orange / red: relevance\nPurple: cognitive update\n\n"
                 f"Deferred decisions {self.scheduler.total_deferred}\n"
                 f"Routine steps {self.scheduler.total_routine_steps}\n"
                 f"Fallback updates {self.scheduler.total_fallbacks}"
