@@ -361,6 +361,7 @@ class SimulationViewer:
             fallback_gateway=self.fallback_gateway,
             routine_executor=ScenarioLLMProvider(route_points, roads=scenario.roads, allow_social=False),
             max_updates_per_tick=1,
+            demo_social=True,  # Demo policy: initiate every eligible encounter.
             conversation_provider=self.conversation_provider,
         )
 
@@ -736,7 +737,8 @@ class SimulationViewer:
         text = (f"{len(self.simulation.agents)} agents, "
                 f"{scheduler.total_primary_requests} decision requests, "
                 f"{scheduler.total_routine_steps} routine steps, "
-                f"{scheduler.total_conversation_requests} conversation requests")
+                f"{scheduler.total_conversation_requests} conversation requests"
+                f"\nSocial initiation: {'demo policy (100% eligible encounters)' if scheduler.demo_social else 'LLM decision'}")
         debug = getattr(scheduler, "last_conversation_debug", {})
         if debug:
             text += (f"\nLast conversation: {debug.get('status', 'unknown')} "
