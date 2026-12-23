@@ -8,7 +8,8 @@ from argus.llm.gateway import LLMGateway
 from argus.llm.memory_retrieval import MemoryRetriever
 from argus.llm.conversation_llm import ConversationCognitionProvider
 from argus.scheduling.relevance import RuleBasedRelevanceScorer
-from argus.simulation.agent import ActionType, ActivityType
+from argus.simulation.agent import Action, ActionType, ActivityType
+from argus.simulation.context import StateDelta
 from argus.simulation.simulation import Simulation
 
 
@@ -44,6 +45,7 @@ class AdaptiveScheduler:
         conversation_provider: ConversationCognitionProvider | None = None,
         max_updates_per_tick: int = 2,
         routine_executor: LLMGateway | None = None,
+        demo_social: bool = False,
     ) -> None:
         if not 0.0 <= relevance_threshold <= 1.0:
             raise ValueError("relevance_threshold must be between 0 and 1")
@@ -62,6 +64,7 @@ class AdaptiveScheduler:
         self.max_updates_per_tick = max_updates_per_tick
         self.scorer = RuleBasedRelevanceScorer()
         self.routine_executor = routine_executor
+        self.demo_social = demo_social
         self.total_routine_steps = 0
         self.total_primary_requests = 0
         self.total_conversation_requests = 0
@@ -157,7 +160,7 @@ class AdaptiveScheduler:
             reasons.append("new_social_encounter")
         if events and elapsed >= interval:
             reasons.append("event_reassessment")
-        if not sleeping and reasons and (new_events or elapsed >= interval):
+        if not sleeping and reasons and (new_events or elapsed >= interval or (self.demo_social and new_social)):
             return True, score, reasons, context, routine_delta, interval
         override = self._overrides.get(agent.agent_id)
         if override is not None and tick < override[0] and not sleeping:
@@ -282,8 +285,13 @@ class AdaptiveScheduler:
             provider_used = "primary"
             primary_error = None
             try:
-                self.total_primary_requests += 1
-                delta = self.gateway.request_cognitive_update(context)
+                if self.demo_social and new_pairs:
+                    peer_id = next(key for key in sorted(new_pairs)[0] if key != agent.agent_id)
+                    provider_used = "demo_policy"
+                    delta = StateDelta(action=Action(ActionType.INTERACT, target_agent_id=peer_id))
+                else:
+                    self.total_primary_requests += 1
+                    delta = self.gateway.request_cognitive_update(context)
             except Exception as exc:
                 primary_error = f"{type(exc).__name__}: {exc}"
                 print(
@@ -306,7 +314,7 @@ class AdaptiveScheduler:
             if self.routine_executor is not None:
                 self._seen_social[agent.agent_id] = frozenset(item.agent_id for item in context.nearby_agents)
                 self._seen_events[agent.agent_id] = frozenset(event.event_id for event in context.active_events)
-                if provider_used == "primary" and delta.action is not None:
+                if provider_used in {"primary", "demo_policy"} and delta.action is not None:
                     action = delta.action
                     if action.action_type == ActionType.MOVE:
                         delta = replace(delta, travel_destination=action.target_position)
@@ -326,7 +334,7 @@ class AdaptiveScheduler:
                 elif not accepted:
                     self._log_pair(pair, f"[Social decision] {name} did not initiate a conversation with {peer_name} ({provider_used}).")
                 else:
-                    self._log_pair(pair, f"[Social decision] {name} chose to interact with {peer_name} ({provider_used}).")
+                    self._log_pair(pair, f"[Social decision] {name} initiated a conversation with {peer_name} (demo policy)." if provider_used == "demo_policy" else f"[Social decision] {name} chose to interact with {peer_name} ({provider_used}).")
             previous_action = agent.current_action
             self.simulation.apply_state_delta(agent.agent_id, delta)
             current_action = agent.current_action
