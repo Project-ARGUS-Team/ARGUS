@@ -59,15 +59,15 @@ class OllamaConversationProvider:
     def _compact_history(recent_topics: tuple[str, ...]) -> tuple[str, ...]:
         """Bound conversation history before it enters the model context."""
         compacted = []
-        remaining_chars = 480
+        remaining_chars = 320
         for item in reversed(recent_topics):
             text = " ".join(str(item).split())
             if not text or remaining_chars <= 0:
                 continue
-            text = text[: min(140, remaining_chars)]
+            text = text[: min(160, remaining_chars)]
             compacted.append(text)
             remaining_chars -= len(text)
-            if len(compacted) >= 4:
+            if len(compacted) >= 2:
                 break
         return tuple(reversed(compacted))
 
@@ -107,10 +107,10 @@ class OllamaConversationProvider:
                 f"Listener: {listener_name} ({listener_job})\n"
                 "Recent shared memories (facts to remember, not repeat):\n"
                 f"{conversation_history}\n"
-                "Generate a new everyday exchange consistent with both agents. "
-                "Prefer advancing a remembered plan or preference when relevant. "
-                "Use a topic such as work, study, food, hobbies, commute, family, "
-                "weekend plans, errands, or local community."
+                f"Current activities: {speaker.current_activity.value}, {listener.current_activity.value}.\n"
+                "If shared memories exist, naturally follow up on a previous detail, question or plan. "
+                "Add new information; do not merely repeat the memory. "
+                "Otherwise start a friendly everyday conversation."
                 f"{retry_instruction}\n"
                 'Return JSON only: {"topic":"short topic","summary":"one third-person '
                 'sentence describing only new information"}\n'
