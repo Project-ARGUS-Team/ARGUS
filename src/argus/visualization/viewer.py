@@ -504,23 +504,18 @@ class SimulationViewer:
         self.speed_label.config(text=f"{self.speed:.2f}×")
 
     def _on_canvas_click(self, event: tk.Event) -> None:
-        world_x = (event.x - self._offset[0]) / self.scale
-        world_y = (event.y - self._offset[1]) / self.scale
-        nearest_id = None
-        nearest_distance = float("inf")
-
-        for agent in self.simulation.agents.values():
-            dx = agent.position.x - world_x
-            dy = agent.position.y - world_y
-            distance = (dx * dx + dy * dy) ** 0.5
-            if distance < nearest_distance:
-                nearest_id = agent.agent_id
-                nearest_distance = distance
-
-        if nearest_id is not None and nearest_distance <= 7.0:
-            self.selected_agent_id = nearest_id
-        else:
-            self.selected_agent_id = None
+        positions = self._agent_draw_positions()
+        nearest_id = min(
+            positions,
+            key=lambda key: math.hypot(positions[key][0] - event.x,
+                                       positions[key][1] - event.y),
+            default=None,
+        )
+        if nearest_id is not None:
+            x, y = positions[nearest_id]
+            if math.hypot(x - event.x, y - event.y) > self._px(24):
+                nearest_id = None
+        self.selected_agent_id = nearest_id
         self._draw()
 
     def _landmark_name(self, position) -> str:
@@ -672,15 +667,17 @@ class SimulationViewer:
                       fill="#c93a3a", color="#ffffff")
 
         positions = self._agent_draw_positions()
-        for agent in self.simulation.agents.values():
-            if not agent.active:
+        # Only show a link for a conversation that was actually recorded.
+        # Keep it visible briefly after the synchronous inference tick.
+        for (first, second), until in tuple(self.scheduler.recent_conversations.items()):
+            if current_tick >= until or first not in positions or second not in positions:
                 continue
-            action = agent.current_action
-            if (action is not None and action.action_type == ActionType.INTERACT
-                    and action.target_agent_id in positions):
-                self.canvas.create_line(
-                    *positions[agent.agent_id], *positions[action.target_agent_id],
-                    fill=VIOLET, width=self._px(3), dash=(6, 4))
+            x1, y1 = positions[first]
+            x2, y2 = positions[second]
+            self.canvas.create_line(x1, y1, x2, y2, fill=VIOLET,
+                                    width=self._px(3), dash=(6, 4))
+            self._tag((x1 + x2) / 2, (y1 + y2) / 2 - self._px(28),
+                      "Conversation recorded", fill=VIOLET, color="#ffffff", size=9)
 
         for agent in self.simulation.agents.values():
             if not agent.active:
@@ -730,7 +727,7 @@ class SimulationViewer:
                                bg=ACCENT if running else MUTED)
         for key, value in (("updates", scheduler.total_cognitive_updates),
                            ("deferred", scheduler.total_deferred),
-                           ("talks", scheduler.total_conversation_requests),
+                           ("talks", scheduler.total_conversations),
                            ("fallbacks", scheduler.total_fallbacks)):
             self.stat_values[key].config(text=str(value))
         self.stat_values["fallbacks"].config(
@@ -738,7 +735,8 @@ class SimulationViewer:
 
         text = (f"{len(self.simulation.agents)} agents, "
                 f"{scheduler.total_primary_requests} decision requests, "
-                f"{scheduler.total_routine_steps} routine steps")
+                f"{scheduler.total_routine_steps} routine steps, "
+                f"{scheduler.total_conversation_requests} conversation requests")
         debug = getattr(scheduler, "last_conversation_debug", {})
         if debug:
             text += (f"\nLast conversation: {debug.get('status', 'unknown')} "
@@ -849,10 +847,10 @@ class SimulationViewer:
                            ("decision", "#2e8b57"), ("fallback", "#b7600b")):
             self.thoughts_box.tag_configure(tag, foreground=color, spacing3=self._px(7))
         for line in lines:
-            tag = ("social" if any(m in line for m in (
+            tag = ("fallback" if "fallback" in line.lower()
+                   else "social" if any(m in line for m in (
                        "[Encounter]", "[Interaction]", "[Social decision]", "[LLM conversation]"))
                    else "scheduler" if "[Scheduler]" in line
-                   else "fallback" if "fallback" in line.lower()
                    else "decision" if "[PRIMARY" in line or "[Override]" in line
                    else "routine")
             self.thoughts_box.insert(tk.END, line + "\n", tag)
