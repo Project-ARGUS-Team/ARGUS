@@ -584,6 +584,23 @@ class SimulationViewer:
             f"  connections: {len(agent.social_connections)}\n"
             f"  nearby: {nearby_count}"
         )
+        decision = self.scheduler.last_decisions.get(agent.agent_id, {})
+        score = decision.get("score", 0.0)
+        interval = decision.get("interval", 120)
+        priority = "LOW" if score < .25 else "MODERATE" if score < .5 else "HIGH" if score < .75 else "CRITICAL"
+        last = decision.get("last_update_tick", -1)
+        last_label = str(last) if last >= 0 else "None yet"
+        reasons = ", ".join(reason.replace("_", " ") for reason in decision.get("reasons", []))
+        text += (
+            f"\n\nADAPTIVE SCHEDULER\n"
+            f"  Relevance: {score:.3f} ({priority})\n"
+            f"  Decision: {decision.get('decision', 'not evaluated')}\n"
+            f"  Reason: {reasons or 'none'}\n"
+            f"  Eligibility interval: {interval} ticks\n"
+            f"  Last cognitive update: {last_label}\n"
+            f"  Next eligible tick: {decision.get('next_due_tick', 'n/a')}\n"
+            f"  Provider: {decision.get('provider', 'routine / none')}"
+        )
         self.agent_info.config(text=text)
 
         thought_lines = []
@@ -675,6 +692,12 @@ class SimulationViewer:
             x, y = agent_draw_positions[agent.agent_id]
             radius = 6.0
             selected = agent.agent_id == self.selected_agent_id
+            decision = self.scheduler.last_decisions.get(agent.agent_id, {})
+            score = decision.get("score", 0.0)
+            ring = "#22c55e" if score < .25 else "#eab308" if score < .5 else "#f97316" if score < .75 else "#ef4444"
+            if decision.get("decision") == "updated":
+                ring = "#c084fc"
+            self.canvas.create_oval(x-11, y-11, x+11, y+11, outline=ring, width=2)
             if agent.transport_mode.value == "car":
                 self.canvas.create_rectangle(
                     x - 5,
@@ -749,6 +772,9 @@ class SimulationViewer:
                 f"Simulation {self.simulation.simulation_time:.0f}s\n"
                 f"Agents {len(self.simulation.agents)}\n"
                 f"Cognitive updates {self.scheduler.total_cognitive_updates}\n"
+                f"Decision requests {self.scheduler.total_primary_requests}\n"
+                f"Conversation requests {self.scheduler.total_conversation_requests}\n"
+                f"Ring: green/yellow/orange/red = relevance; purple = update\n"
                 f"Deferred decisions {self.scheduler.total_deferred}\n"
                 f"Routine steps {self.scheduler.total_routine_steps}\n"
                 f"Fallback updates {self.scheduler.total_fallbacks}"
