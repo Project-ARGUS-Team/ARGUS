@@ -28,7 +28,7 @@ def _context_prompt(context: AgentContext) -> str:
         f"importance={routine.importance:.2f}"
         if routine else "No scheduled routine entry is active."
     )
-    memories = "; ".join(memory.summary for memory in context.memories[-4:]) or "None"
+    memories = "; ".join(memory.summary[:120] for memory in context.memories[-2:]) or "None"
     nearby = ", ".join(item.agent_id for item in context.nearby_agents[:5]) or "Nobody nearby"
     events = ", ".join(
         f"{event.event_type} at ({event.position.x:.1f},{event.position.y:.1f})"
@@ -38,8 +38,10 @@ def _context_prompt(context: AgentContext) -> str:
     return (
         "Choose the next sensible action for this simulated resident. "
         "Respect the routine, current situation, memories and physical constraints. "
-        "Do not invent destinations or agent IDs. Prefer continuing a valid current trip "
-        "unless something meaningful requires a change. Return JSON only.\n"
+        "Do not invent destinations or agent IDs. When an awake nearby resident is listed, "
+        "prefer interact for a brief friendly conversation, even during ordinary commuting. "
+        "Follow up on remembered plans when possible. Decline only for urgent commitments, "
+        "sleep or a significant event requiring attention. Otherwise continue the routine. Return JSON only.\n"
         f"Agent: {name}, occupation: {occupation}\n"
         f"Tick: {context.simulation_tick} (day length 720)\n"
         f"Position: ({context.position.x:.2f},{context.position.y:.2f})\n"
