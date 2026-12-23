@@ -65,6 +65,7 @@ class AdaptiveScheduler:
         self.total_primary_requests = 0
         self.total_conversation_requests = 0
         self._evaluated_pairs: set[tuple[str, str]] = set()
+        self._observed_pairs: set[tuple[str, str]] = set()
         self._timeline_states: dict[str, tuple] = {}
         self._overrides: dict[str, tuple[int, object]] = {}
         self._seen_social: dict[str, frozenset[str]] = {}
@@ -197,6 +198,19 @@ class AdaptiveScheduler:
             and (self.simulation.agents[pair[0]].position.x - self.simulation.agents[pair[1]].position.x)**2
                 + (self.simulation.agents[pair[0]].position.y - self.simulation.agents[pair[1]].position.y)**2 <= 64
         }
+        present = set()
+        active = [agent for agent in self.simulation.agents.values() if agent.active and not agent.asleep]
+        for i, first in enumerate(active):
+            for second in active[i+1:]:
+                pair = tuple(sorted((first.agent_id, second.agent_id)))
+                distance_sq = (first.position.x-second.position.x)**2 + (first.position.y-second.position.y)**2
+                if distance_sq <= (64 if pair in self._observed_pairs else 36):
+                    present.add(pair)
+                    if pair not in self._observed_pairs:
+                        for observer, other in ((first, second), (second, first)):
+                            name = other.profile.name if other.profile else other.agent_id
+                            observer.add_thought(self.simulation.current_tick, f"[Encounter] Passed within social range of {name}.")
+        self._observed_pairs = present
         updates = 0
         decisions: dict[str, dict[str, object]] = {}
 
@@ -228,7 +242,7 @@ class AdaptiveScheduler:
             if self.routine_executor is not None:
                 for other in context.nearby_agents:
                     self._evaluated_pairs.add(tuple(sorted((agent.agent_id, other.agent_id))))
-                agent.add_thought(self.simulation.current_tick, f"[Scheduler] Cognition requested: {", ".join(reasons)}; relevance={score.score:.2f}.")
+                agent.add_thought(self.simulation.current_tick, f"[Scheduler] Cognition requested: {', '.join(reasons)}; relevance={score.score:.2f}.")
             provider_used = "primary"
             primary_error = None
             try:
@@ -262,6 +276,13 @@ class AdaptiveScheduler:
                         self._overrides[agent.agent_id] = (self.simulation.current_tick + 15, action)
                     elif action.action_type == ActionType.INTERACT:
                         self._overrides[agent.agent_id] = (self.simulation.current_tick + 3, replace(action, action_type=ActionType.WAIT))
+            if self.routine_executor is not None and "new_social_encounter" in reasons:
+                for other in context.nearby_agents:
+                    peer = self.simulation.agents[other.agent_id]
+                    name = agent.profile.name if agent.profile else agent.agent_id
+                    accepted = delta.action is not None and delta.action.action_type == ActionType.INTERACT and delta.action.target_agent_id == peer.agent_id
+                    outcome = "chose to interact" if accepted else "did not initiate a conversation"
+                    peer.add_thought(self.simulation.current_tick, f"[Social decision] {name} {outcome} ({provider_used}).")
             previous_action = agent.current_action
             self.simulation.apply_state_delta(agent.agent_id, delta)
             current_action = agent.current_action
@@ -279,6 +300,10 @@ class AdaptiveScheduler:
                 target_id = current_action.target_agent_id
                 target = self.simulation.agents.get(target_id)
                 if target is not None and self.simulation.claim_interaction(agent.agent_id, target_id):
+                    speaker_name = agent.profile.name if agent.profile else agent.agent_id
+                    listener_name = target.profile.name if target.profile else target.agent_id
+                    agent.add_thought(self.simulation.current_tick, f"[Interaction] Started conversation with {listener_name}.")
+                    target.add_thought(self.simulation.current_tick, f"[Interaction] Started conversation with {speaker_name}.")
                     conversation = None
                     if self.conversation_provider is not None:
                         try:
@@ -313,8 +338,8 @@ class AdaptiveScheduler:
                             summary=f"Talked with {agent.agent_id} about {conversation.topic}: {conversation.summary}",
                             importance=0.8, related_agent_ids=(agent.agent_id,),
                         )
-                        agent.add_thought(self.simulation.current_tick, f'[LLM conversation] {conversation.topic}: {conversation.summary}')
-                        target.add_thought(self.simulation.current_tick, f'[LLM conversation] {conversation.topic}: {conversation.summary}')
+                        agent.add_thought(self.simulation.current_tick, f'[LLM conversation] With {listener_name}: {conversation.topic} — {conversation.summary}')
+                        target.add_thought(self.simulation.current_tick, f'[LLM conversation] With {speaker_name}: {conversation.topic} — {conversation.summary}')
                     else:
                         self.simulation.record_conversation(agent.agent_id, target_id)
                         agent.add_thought(self.simulation.current_tick, '[Fallback] Deterministic conversation recorded.')
